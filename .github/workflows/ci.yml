@@ -1,0 +1,36 @@
+name: ci
+
+# 只做一件事：构建 + 跑全部单测。
+# 端到端脚本（scripts/verify_stage*.sh）需要 socat / PTY / 固定端口，放在本地或 VM 跑，
+# 不进 CI，避免 flaky 把徽章染红。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build
+
+      - name: 协议常量比对
+        # docs/protocol.md 与 include/common/protocol.h 的数值必须逐字一致
+        run: python3 tools/check_protocol_consts.py
+
+      - name: 配置
+        # 想顺便把警告当错误就把 -DEDGE_WERROR=ON 打开
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: 构建
+        run: cmake --build build
+
+      - name: 单测
+        working-directory: build
+        run: ctest --output-on-failure

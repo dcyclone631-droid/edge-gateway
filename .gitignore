@@ -1,0 +1,27 @@
+# 构建产物
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# 日志与采样
+logs/
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+
+# 临时
+*.o
+*.a
+*.out
+core
+core.*

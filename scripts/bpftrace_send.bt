@@ -1,0 +1,61 @@
+#!/usr/bin/env bpftrace
+/*
+ * 统计网关进程的「发送系统调用」与「TCP 发送路径」调用次数
+ *
+ * 用法（需要 root 或 CAP_BPF，本 VM 的 sudo 要密码，所以只做了脚本未做实测）：
+ *   sudo bpftrace scripts/bpftrace_send.bt -p <gateway_pid>
+ *   sudo bpftrace scripts/bpftrace_send.bt -c './build/gateway_proc --port 18097'
+ *
+ * 期望（压测稳定期，按响应数 R 计）：
+ *   --send-mode writev   : writev ≈ R,  sendto ≈ 0,   tcp_sendmsg ≈ R
+ *   --send-mode two-send : writev ≈ 0,  sendto ≈ 2R,  tcp_sendmsg ≈ 2R
+ *
+ * 注意：
+ *   - 用整数型 map（@x = @x + 1）而不是 count()，避免 printf 的类型报错
+ *   - 只看被跟踪进程（pid == $1），其它进程的 tcp_sendmsg 不计
+ *   - 收尾：Ctrl-C 或让被跟踪进程退出，END 里打印 FINAL 行
+ */
+BEGIN
+{
+  @writev = 0;
+  @sendto = 0;
+  @sendmsg = 0;
+  @tcp_sendmsg = 0;
+  printf("bpftrace_send: pid=%d 开始统计（5s 一次，Ctrl-C 结束）\n", $1);
+}
+
+tracepoint:syscalls:sys_enter_writev
+/pid == $1/
+{
+  @writev = @writev + 1;
+}
+
+tracepoint:syscalls:sys_enter_sendto
+/pid == $1/
+{
+  @sendto = @sendto + 1;
+}
+
+tracepoint:syscalls:sys_enter_sendmsg
+/pid == $1/
+{
+  @sendmsg = @sendmsg + 1;
+}
+
+kprobe:tcp_sendmsg
+/pid == $1/
+{
+  @tcp_sendmsg = @tcp_sendmsg + 1;
+}
+
+interval:s:5
+{
+  printf("[5s] writev=%lld sendto=%lld sendmsg=%lld tcp_sendmsg=%lld\n",
+         @writev, @sendto, @sendmsg, @tcp_sendmsg);
+}
+
+END
+{
+  printf("FINAL writev=%lld sendto=%lld sendmsg=%lld tcp_sendmsg=%lld\n",
+         @writev, @sendto, @sendmsg, @tcp_sendmsg);
+}

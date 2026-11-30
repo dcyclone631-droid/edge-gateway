@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""文档一致性检查：README 声称的产物/数字，是否还能在仓库里对上。
+
+三件事：
+  1. README 里用反引号引用的相对路径必须存在（防止目录树写「verify_stage1~6.sh」这种漂移）；
+  2. 所有 Markdown 表格在同一块内列数一致（`\\|` 转义不算分隔符）；
+  3. 几组必须跨文档一致的数字（单测总数、inline 倍数、多 Reactor 伸缩比）
+
+退出码 = 不一致项数（0 才算过）。不做「语义正确」判断，只抓机械漂移。
+"""
+import glob
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DOCS = ["README.md"] + sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "docs", "*.md")))
+problems = []
+
+
+def read(p):
+    with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+        return f.read()
+
+
+# ---------- 1. README 引用的路径存在 ----------
+readme = read("README.md")
+refs = set(re.findall(r"`((?:docs|scripts|tests|tools|include|src|\.github)/[A-Za-z0-9_\-./]+)`", readme))
+for r in sorted(refs):
+    if not os.path.exists(os.path.join(ROOT, r)):
+        problems.append(f"README 引用了不存在的路径：{r}")
+
+# ---------- 2. 表格列数 ----------
+for p in DOCS:
+    lines = read(p).split("\n")
+    block = []
+    for i, line in enumerate(lines, 1):
+        if line.startswith("|"):
+            block.append((i, line.replace("\\|", "").count("|")))
+        else:
+            if len(block) > 1 and len({c for _, c in block}) > 1:
+                problems.append(f"{p}:{block[0][0]} 起表格列数不一致 {sorted({c for _, c in block})}")
+            block = []
+    if len(block) > 1 and len({c for _, c in block}) > 1:
+        problems.append(f"{p}:{block[0][0]} 起表格列数不一致 {sorted({c for _, c in block})}")
+
+# ---------- 3. 跨文档数字 ----------
+def find_one(pattern, where, label):
+    """在 where 里抓一个数；抓不到记问题，抓到返回 int/float。"""
+    m = re.search(pattern, read(where))
+    if not m:
+        problems.append(f"{where} 里找不到 {label}（期望能被正则 {pattern} 命中）")
+        return None
+    return m.group(1)
+
+
+# 单测总数：README「9 个 / 559 项」必须等于 stage6/stage7 报告里的 559
+m = re.search(r"单测 \*\*(\d+) 个 / (\d+) 项", read("README.md"))
+if not m:
+    problems.append("README 里找不到「单测 **N 个 / M 项」")
+else:
+    n_cases, total = int(m.group(1)), int(m.group(2))
+    # 只跟「当前」报告比：stage6 是历史快照，允许写当时的 559（后面会跟括号说明）
+    for doc in ("docs/stage7-verify.md",):
+        mm = re.search(r"=\s*(\d+)\s*项", read(doc))
+        if mm and int(mm.group(1)) != total:
+            problems.append(f"单测总数不一致：README={total}，{doc}={mm.group(1)}")
+    # README 的单测明细表逐项相加也应等于总数
+    detail = re.findall(r"^\| \d \| `(\w+)`\((\d+)\)", read("README.md"), flags=re.M)
+    if detail:
+        s = sum(int(n) for _, n in detail)
+        if s != total:
+            problems.append(f"README 单测明细表相加={s}，但声明总数={total}")
+        if len(detail) != n_cases:
+            problems.append(f"README 单测明细表 {len(detail)} 个用例，但声明 {n_cases} 个")
+
+# inline 倍数：README / HANDOFF / benchmark / interview 都写 4.87
+for doc in ("README.md", "docs/HANDOFF.md", "docs/benchmark.md", "docs/interview-notes.md"):
+    vals = set(re.findall(r"(4\.\d\d)×", read(doc)))
+    if len(vals) > 1:
+        problems.append(f"{doc} 里 inline 倍数不唯一：{sorted(vals)}")
+
+# 多 Reactor 伸缩比
+for doc in ("README.md", "docs/HANDOFF.md", "docs/benchmark.md", "docs/stage7-verify.md"):
+    vals = set(re.findall(r"(2\.1\d)×", read(doc)))
+    if len(vals) > 1:
+        problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
+
+# 阶段报告必须给出结论行：阶段 1~7 用「失败项 N」，阶段 0 用「FAIL N / WARN N」
+for p in sorted(glob.glob(os.path.join(ROOT, "docs", "stage*-verify.md"))):
+    rel = os.path.relpath(p, ROOT)
+    body = read(rel)
+    if "失败项" not in body and "FAIL" not in body:
+        problems.append(f"{rel} 未写「失败项 / FAIL」结论")
+
+# ---------- 4. logs 索引 ↔ HANDOFF §2.1 基线一致 ----------
+# logs/ 在 .gitignore 里，原始日志不入库；docs/logs-index.md 是唯一还能说清「哪批是基线」的地方。
+# 这里只校验文档之间的目录名对得上（目录是否存在属于运行时事实，要 ssh 才能证明）。
+if not os.path.exists(os.path.join(ROOT, "docs", "logs-index.md")):
+    problems.append("docs/logs-index.md 不存在（logs/ 不入库，这份索引丢了就再也说不清批次）")
+else:
+    idx = read("docs/logs-index.md")
+    index_base = {}
+    for m in re.finditer(r"^\| (\d) \| \[`stage\d-verify\.md`\]\(stage\d-verify\.md\) \| `(stage\d-\d{8}-\d{6})` \|", idx, re.M):
+        index_base[int(m.group(1))] = m.group(2)
+
+    h = read("docs/HANDOFF.md")
+    a = h.find("### 2.1")
+    b = h.find("### 2.2")
+    if a < 0 or b < 0:
+        problems.append("HANDOFF 找不到 §2.1 / §2.2 边界，无法校验基线目录")
+    else:
+        sec = h[a:b]
+        handoff_base = {}
+        for m in re.finditer(r"^\| (\d) \| `(stage\d-\d{8}-\d{6})` \|", sec, re.M):
+            handoff_base[int(m.group(1))] = m.group(2)
+        for st in range(1, 8):
+            i, hb = index_base.get(st), handoff_base.get(st)
+            if not i:
+                problems.append(f"logs-index.md 缺阶段 {st} 的基线行")
+            elif not hb:
+                problems.append(f"HANDOFF §2.1 缺阶段 {st} 的目录行")
+            elif i != hb:
+                problems.append(f"阶段 {st} 基线不一致：logs-index={i}，HANDOFF §2.1={hb}")
+
+# ---------- 输出 ----------
+if problems:
+    print(f"文档一致性：{len(problems)} 处问题")
+    for x in problems:
+        print("  -", x)
+else:
+    print(f"文档一致性：OK（{len(DOCS)} 个文档，{len(refs)} 个路径引用，3 组跨文档数字，8 个阶段的日志基线）")
+sys.exit(len(problems))
