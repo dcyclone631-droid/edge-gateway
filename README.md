@@ -43,12 +43,12 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 | 0 | 环境、协议冻结、工程骨架 | 完成 | `scripts/env_check.sh`（11 项，FAIL 0） | `docs/stage0-verify.md` |
 | 1 | 串口采集进程 + 帧解析 + 模拟器 | 完成 | `scripts/verify_stage1.sh` | `docs/stage1-verify.md` |
 | 2 | 共享内存 SPSC 环形队列 | 完成 | `scripts/verify_stage2.sh` | `docs/stage2-verify.md` |
-| 3 | 单 Reactor + epoll ET | 完成（功能 + 300 s 回归；**1800 s FD 验收待补**） | `scripts/verify_stage3.sh` | `docs/stage3-verify.md` |
+| 3 | 单 Reactor + epoll ET | 完成（功能 + 300 s 回归 + **1800 s FD 档**：435 万请求零错、FD 8→8） | `scripts/verify_stage3.sh`、`scripts/run_soak.sh 1800 16 8` | `docs/stage3-verify.md` |
 | 4 | HTTP 增量解析 + 部分写 | 完成 | `scripts/verify_stage4.sh` | `docs/stage4-verify.md` |
 | 5 | 线程池 + 背压 | 完成 | `scripts/verify_stage5.sh` | `docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `scripts/verify_stage6.sh` | `docs/stage6-verify.md`、`docs/benchmark.md` |
 | 7 | 集成测试 + 并发压测（`--inline` 对照） | 完成 | `scripts/verify_stage7.sh` + `verify_stage7_client.sh` | `docs/stage7-verify.md`、`docs/benchmark.md` |
-| 8 | 24 h 长稳（**先补阶段 3 的 1800 s 档**） | 未开始（下一步） | `scripts/run_soak.sh`（stub）+ `tools/soak.py` | `docs/soak-24h.md`（模板） |
+| 8 | 24 h 长稳（**先补阶段 3 的 1800 s 档**） | 未开始（工具已就绪） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md`（模板） |
 | 9 | 文档与简历证据 | 进行中（随各阶段文档推进） | — | 本文 + `docs/HANDOFF.md` §8 |
 
 可执行程序：`sensor_proc`（串口采集）、`gateway_proc`（HTTP 网关，含线程池/背压，`--inline` 直通）、
@@ -197,7 +197,7 @@ CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ct
 | 0 | `bash scripts/env_check.sh` | 环境 11 项，本机 `FAIL 0 / WARN 4` |
 | 1 | `bash scripts/verify_stage1.sh` | PTY 5 种模式 + 10 万帧 + ASan/UBSan，13 项，约 1 min |
 | 2 | `bash scripts/verify_stage2.sh` | 10 万帧零丢弃零乱序；满队列丢帧计数；`kill -9` 残留自愈 |
-| 3 | `bash scripts/verify_stage3.sh` | 单次/1B 分段/64×25/空闲回收/FD 稳定/SIGTERM（**1800 s 档待补**） |
+| 3 | `bash scripts/verify_stage3.sh`；1800 s 档用 `bash scripts/run_soak.sh 1800 16 8` | 单次/1B 分段/64×25/空闲回收/FD 稳定/SIGTERM + 1800 s 全链路（失败项 0） |
 | 4 | `bash scripts/verify_stage4.sh` | 13 项 HTTP 语义 + 采集暂停 5 s + `--no-shm` 降级 |
 | 5 | `bash scripts/verify_stage5.sh` | 并发 8/32/128 零错配 + 慢客户端 + 背压触发/解除 + 限时退出 |
 | 6 | `bash scripts/verify_stage6.sh` | `writev` vs 两次 `send` 的 A/B（3 轮中位）与系统调用计数 |
@@ -238,7 +238,7 @@ CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ct
 
 | 阶段 | 计划 | 入口 |
 |---|---|---|
-| 8 | 24 h 长稳；**先补阶段 3 的 1800 s FD 档**（30 min 内就漂移的话，24 h 只是放大 48 倍）。判据拆三项：FD 停压静置后回空载基线、RSS 看趋势与峰值（不要求精确回初值）、请求质量（错误/丢帧/溢出） | `scripts/run_soak.sh`（stub）+ `tools/soak.py` |
+| 8 | 24 h 长稳。判据拆三项：FD 停压静置后回空载基线、RSS 看趋势与峰值（不要求精确回初值）、请求质量（错误/丢帧/溢出）。一行启动：`setsid bash scripts/run_soak.sh 86400 16 8 </dev/null >/tmp/soak.log 2>&1 &` | `scripts/run_soak.sh`（含 PTY→sensor→shm→网关全链路编排）+ `tools/soak.py`（只采样）+ `build/loadgen`（负载） |
 | 9 | 文档与简历证据：数字只来自实测日志，未跑完的不写「已完成」 | 本文 + `docs/HANDOFF.md` §8 + `docs/stage*-verify.md` |
 
 ## 联调（阶段 1~7 已可用）
@@ -309,7 +309,7 @@ python3 tools/sensor_sim.py --device /dev/pts/4 --mode noise  --count 1000   # �
 - 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发两维：pool/inline A/B、16/64/128 扫描、P50/P95/P99、独立客户端）
 - 阶段验收：[`docs/stage0-verify.md`](docs/stage0-verify.md) … [`stage7-verify.md`](docs/stage7-verify.md)（每阶段一份，含命令、断言与实测数字）
 - 验收日志索引：[`docs/logs-index.md`](docs/logs-index.md)（VM 上 23 个 `logs/stage*` 目录 → 阶段/结论/哪批是基线；`logs/` 不入库，重建机器后靠它说清来龙去脉）
-- 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（模板，阶段 8 填）
+- 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（模板；§0 是启动与判据，跑完填 §1~§5）
 - 讲解提纲：[`docs/interview-notes.md`](docs/interview-notes.md)（现场演示/面试的话术与必答问题）
 
 ## 目录

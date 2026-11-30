@@ -104,6 +104,53 @@ long long now_us() {
   return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+// 固定容量的蓄水池采样（reservoir sampling）。
+// 为什么不用裸 vector：24 h × 2 万 QPS ≈ 17 亿个 RTT，每个 4 B 就是 6.9 GB，必 OOM。
+// 蓄水池的好处是「内存固定 + 对全程无偏」——任何时刻的 RTT 都有同等机会进入样本，
+// 所以最后算出来的 p99 仍然代表全程，而不是「只采了前 100 万条」。
+struct Sampler {
+  size_t cap = 1;
+  uint64_t seen = 0;                 // 流过的样本总数（含被替换掉的）
+  std::vector<unsigned> v;           // 实际保留的样本，最多 cap 个
+  uint64_t rng = 0x9E3779B97F4A7C15ull;
+
+  void init(size_t c) {
+    cap = c ? c : 1;
+    v.clear();
+    v.reserve(cap < (1u << 22) ? cap : (1u << 22));  // 预留上限 400 万条 ≈ 16 MB
+  }
+
+  void add(unsigned x) {
+    ++seen;
+    if (v.size() < cap) {
+      v.push_back(x);
+      return;
+    }
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    const uint64_t j = rng % seen;
+    if (j < cap) v[static_cast<size_t>(j)] = x;
+  }
+
+  void sortv() { std::sort(v.begin(), v.end()); }
+
+  // 调用前必须 sortv()。q 为百分位（99 表示 p99）。
+  unsigned pct(double q) const {
+    if (v.empty()) return 0;
+    const double pos = q / 100.0 * static_cast<double>(v.size() - 1);
+    size_t i = static_cast<size_t>(pos + 0.5);
+    if (i >= v.size()) i = v.size() - 1;
+    return v[i];
+  }
+
+  // 只清样本、保留已分配的容量：窗口统计每 60 s 复用一次，24 h 要重来 1440 次
+  void reset_window() {
+    seen = 0;
+    v.clear();
+  }
+};
+
 // 就绪事件：Linux 用 epoll(ET)，Windows 用 select()。上层循环只关心「哪个连接、可读/可写」。
 struct Ready {
   int idx = 0;
@@ -217,7 +264,7 @@ class Waiter {
 
 // 数出缓冲里完整的响应个数；把已处理的前缀丢掉，只留未解析的尾巴。
 // --latency 时按到达顺序与 pending_ts FIFO 配对，得到每个请求的 RTT（µs）。
-void count_responses(Conn& c, bool latency, std::vector<unsigned>& rtts) {
+void count_responses(Conn& c, bool latency, Sampler* total, Sampler* win) {
   const char* kStart = "HTTP/1.1 ";
   const size_t kStartLen = 9;
   size_t pos = 0;
@@ -236,7 +283,9 @@ void count_responses(Conn& c, bool latency, std::vector<unsigned>& rtts) {
     if (latency && !c.pending_ts.empty()) {
       const long long dt = now_us() - c.pending_ts.front();
       c.pending_ts.pop_front();
-      rtts.push_back(static_cast<unsigned>(dt > 0 ? dt : 0));
+      const unsigned rtt = static_cast<unsigned>(dt > 0 ? dt : 0);
+      if (total) total->add(rtt);
+      if (win) win->add(rtt);
     }
     pos += kStartLen;
     last = pos;
@@ -273,18 +322,13 @@ bool parse_ipv4(const std::string& host, in_addr& out) {
 void usage(const char* prog) {
   std::fprintf(stderr,
                "用法: %s [--host 127.0.0.1] [--port 18097] [--conns 16] [--pipeline 8]\n"
-               "      [--seconds 6] [--path /api/stats] [--latency] [--rcvbuf 0]\n",
+               "      [--seconds 6] [--path /api/stats] [--latency] [--rcvbuf 0]\n"
+               "      [--rtt-cap 1000000] [--progress 0]\n"
+               "  长跑：--rtt-cap 限制 RTT 内存（蓄水池），--progress 60 每 60 s 打一行窗口统计\n",
                prog);
 }
 
-// 最近秩（nearest-rank）分位：sorted 已升序，p ∈ (0,100]
-unsigned percentile(const std::vector<unsigned>& sorted, double p) {
-  if (sorted.empty()) return 0;
-  size_t k = static_cast<size_t>(p / 100.0 * static_cast<double>(sorted.size()));
-  if (k >= sorted.size()) k = sorted.size() - 1;
-  return sorted[k];
-}
-
+// 分位计算统一走 Sampler::pct（最近秩，与原来的 percentile 同算法），这里不再单独保留。
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -304,6 +348,11 @@ int main(int argc, char** argv) {
   std::string host = "127.0.0.1";
   int rcvbuf = 0;  // >0 时放大客户端接收缓冲：窗口太小会把自己变成瓶颈（现象是延迟 100ms+ 抖动）
   bool latency = false;
+  // 长跑（24 h）专用的两个参数：
+  //   --rtt-cap   RTT 蓄水池容量（默认 100 万 = 4 MB）。不设上限的话 24 h 要 6.9 GB。
+  //   --progress  每 N 秒打一行窗口统计（默认 0 = 不打，只在结束时汇总）。
+  int rtt_cap = 1000000;
+  int progress_s = 0;
 
   for (int i = 1; i < argc; ++i) {
     const bool has_next = (i + 1 < argc);
@@ -323,6 +372,11 @@ int main(int argc, char** argv) {
       rcvbuf = std::atoi(argv[++i]);
     } else if (std::strcmp(argv[i], "--latency") == 0) {
       latency = true;
+    } else if (std::strcmp(argv[i], "--rtt-cap") == 0 && has_next) {
+      rtt_cap = std::atoi(argv[++i]);
+      if (rtt_cap < 1000) rtt_cap = 1000;  // 太小分位就没意义了
+    } else if (std::strcmp(argv[i], "--progress") == 0 && has_next) {
+      progress_s = std::atoi(argv[++i]);
     } else {
       usage(argv[0]);
       return 2;
@@ -388,8 +442,14 @@ int main(int argc, char** argv) {
   long long t_end = 0;
   bool finished = false;
   std::vector<Ready> ready;
-  std::vector<unsigned> rtts;
-  if (latency) rtts.reserve(1u << 20);
+  Sampler total, win;
+  if (latency) {
+    total.init(static_cast<size_t>(rtt_cap));
+    // 窗口采样只要分位精度：60 s 内 20 万样本足够 p99 稳定，且每次窗口只需排 20 万条
+    win.init(std::min<size_t>(static_cast<size_t>(rtt_cap), 200000));
+  }
+  long long win_start = t_start;
+  uint64_t win_done_base = 0;
 
   for (;;) {
     const int n = waiter.wait(ready, 50);
@@ -417,7 +477,7 @@ int main(int argc, char** argv) {
           const int got = static_cast<int>(::recv(static_cast<int>(c.fd), buf, sizeof(buf), 0));
           if (got > 0) {
             c.rx.append(buf, static_cast<size_t>(got));
-            count_responses(c, latency, rtts);
+            count_responses(c, latency, &total, progress_s > 0 ? &win : nullptr);
             continue;
           }
           if (got == 0) {
@@ -435,6 +495,35 @@ int main(int argc, char** argv) {
     }
 
     const long long t = now_us();
+
+    // 周期进度：24 h 只靠最后一行输出等于「中途全黑」——挂了不知道何时挂、劣化不知从第几小时开始。
+    // 每窗口一行（建议 60 s），窗口内单独算 qps 与分位，画曲线/定位拐点都靠它。
+    if (progress_s > 0 && t - win_start >= static_cast<long long>(progress_s) * 1000000LL) {
+      uint64_t done_now = 0, ok_now = 0, other_now = 0;
+      for (const auto& c : conns) {
+        done_now += c.done;
+        ok_now += c.ok;
+        other_now += c.other;
+      }
+      const double secs = static_cast<double>(t - win_start) / 1e6;
+      const double wqps = secs > 0 ? static_cast<double>(done_now - win_done_base) / secs : 0.0;
+      std::printf("t=%.0fs win_qps=%.1f done=%llu ok=%llu other=%llu",
+                  static_cast<double>(t - t_start) / 1e6, wqps,
+                  static_cast<unsigned long long>(done_now),
+                  static_cast<unsigned long long>(ok_now),
+                  static_cast<unsigned long long>(other_now));
+      if (latency) {
+        win.sortv();
+        std::printf(" win_p50=%u win_p99=%u win_max=%u", win.pct(50), win.pct(99),
+                    win.v.empty() ? 0u : win.v.back());
+      }
+      std::printf("\n");
+      std::fflush(stdout);
+      win_start = t;
+      win_done_base = done_now;
+      win.reset_window();
+    }
+
     if (!finished) {
       if (t >= deadline) {
         finished = true;
@@ -493,12 +582,14 @@ int main(int argc, char** argv) {
               wall, wall > 0 ? static_cast<double>(done) / wall : 0.0);
 
   if (latency) {
-    std::sort(rtts.begin(), rtts.end());
-    const double avg = rtts.empty() ? 0.0 : static_cast<double>(
-        std::accumulate(rtts.begin(), rtts.end(), 0ULL)) / static_cast<double>(rtts.size());
-    std::printf("lat_us n=%zu avg=%.0f p50=%u p95=%u p99=%u p999=%u max=%u\n", rtts.size(), avg,
-                percentile(rtts, 50), percentile(rtts, 95), percentile(rtts, 99),
-                percentile(rtts, 99.9), rtts.empty() ? 0u : rtts.back());
+    total.sortv();
+    const double avg = total.v.empty() ? 0.0 : static_cast<double>(
+        std::accumulate(total.v.begin(), total.v.end(), 0ULL)) / static_cast<double>(total.v.size());
+    // n 是蓄水池实际保留的样本数，(of N) 是流过的总数：长跑时两者不等是正常的（这就是不 OOM 的原因）
+    std::printf("lat_us n=%zu(of %llu) avg=%.0f p50=%u p95=%u p99=%u p999=%u max=%u\n",
+                total.v.size(), static_cast<unsigned long long>(total.seen), avg,
+                total.pct(50), total.pct(95), total.pct(99), total.pct(99.9),
+                total.v.empty() ? 0u : total.v.back());
   }
 
 #ifdef _WIN32

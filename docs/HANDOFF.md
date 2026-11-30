@@ -131,12 +131,22 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 
 | 优先级 | 任务 | 完成定义（DoD） | 状态 | 证据落点 |
 |---|---|---|---|---|
-| **P0** | 阶段 3 的 1800 s FD 档 | `tools/soak.py --seconds 1800` 跑完，停压静置后 FD 回空载基线（差 ≤ 2），0 错误；结果回填报告 | 未开始（只跑过 300 s） | `docs/stage3-verify.md` |
-| **P0** | 24 h 长稳 | 24 h 不崩溃；FD 无持续单调增长且停压后回基线；RSS 无单调增长、记录峰值与回落水位；错误数可解释；SIGTERM 优雅退出；原始日志入库 | 未开始 | `docs/soak-24h.md`、`logs/soak-*` |
+| ~~P0~~ | 阶段 3 的 1800 s FD 档 | 435 万请求零错、FD 8→8、RSS +616 KB、九项判定全 PASS | ✅ **完成**（2026-11-30 20:06，`logs/soak-20261130-193606`） | `docs/stage3-verify.md` |
+| **P0** | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | 未开始（**工具已就绪**：`run_soak.sh` 从 stub 改成可用，`loadgen` 加了蓄水池与窗口输出） | `docs/soak-24h.md`、`logs/soak-*` |
 | **P1** | 多 Reactor / `SO_REUSEPORT` | 单进程多 Reactor 跑通，同条件吞吐 ≥ 1.8× 单 Reactor，且 `/api/stats` 聚合正确、SPSC 消费者归属明确 | 决策已出（2 进程 2.16×），未实现 | `docs/stage7-verify.md` §3 |
 | **P2** | TSan 小规模复跑 | 加多 Reactor 前，`setarch -R` 下跑 thread_pool + router 并发用例，无报告 | 可选 | `docs/stage5-verify.md` Sanitizer 节 |
 
 顺序理由：**1800 s 是 24 h 的前置门槛**——30 min 内 FD 就开始漂移的话，跑 24 h 只是把问题放大 48 倍。
+
+2026-11-30 为这两项把工具补齐了（之前直接跑 24 h 会失败，原因见 §5 前五条）：
+
+| 改动 | 为什么 |
+|---|---|
+| `loadgen --rtt-cap`（蓄水池采样，默认 100 万） | 原来 RTT 全量入 vector，24 h 要 6.9 GB → OOM |
+| `loadgen --progress 60`（每窗口一行） | 原来只在结束时打印一行，24 h 中途零可见性 |
+| `soak.py --load none` + `--csv` | 它的自带负载每请求新建连接，24 h 堆 12 万 TIME_WAIT；长跑改成只采样 |
+| `soak.py` RSS 判据改「终点差 + 前1/3→后1/3 趋势」 | 只看终点差会把 glibc arena 正常增长判成泄漏 |
+| `run_soak.sh` 重写 | 原来是 stub（还在引用 wrk 与不存在的编排），现在含 PTY→sensor→shm→网关全链路 + 采样 + 健康检查 + 九项判定 |
 
 多 Reactor 的实现要点（决定动手前先读）：
 
@@ -162,6 +172,11 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | Python 3.10 f-string 内含反斜杠 | 语法错误，先取变量再格式化 |
 | 长稳的 FD 判据 | 不能用「压测期 FD min/max 差」（连接在抖动，这个差值必然大），要用「停压静置后 FD 回空载基线」 |
 | 长稳的 RSS 判据 | 不要要求「精确回到初始值」：glibc arena 不会全归还，碎片也在。看**趋势是否单调增长**、峰值多少、停压后回落到什么水位，给一个允许区间（本工程用「不单调增长 + 峰值 < 2× 基线」） |
+| `loadgen --latency` 在长跑里会吃光内存 | 原来每个 RTT 都 `push_back`，不加锁也不设上限：24 h × 2 万 QPS ≈ 17 亿条 × 4 B ≈ 6.9 GB（这台 VM 只有 3.8 GB）。现改成蓄水池采样（`--rtt-cap`，默认 100 万 = 4 MB），内存固定且对全程无偏；`n=1000000(of 172800000)` 里括号内是流过的总数，两者不等是**正常**的 |
+| 长跑只看最后一行输出 | 24 h 中途全黑：挂了不知道何时挂、延迟从第几小时开始劣化看不见。现加 `--progress 60`，每窗口一行 `t/win_qps/win_p50/win_p99/win_max`，1440 行够画曲线 |
+| 用 `soak.py` 自带负载跑 24 h | 它的 worker **每个请求新建一条连接**，2 千 QPS × 60 s 的 TIME_WAIT = 12 万 > ephemeral 端口 28 232 个，靠 `tcp_tw_reuse=2`（仅 loopback 复用）侥幸兜住。长跑改成 `--load none` 只采样，负载交给 `loadgen`（固定连接 keep-alive） |
+| 停压后立刻采 FD 就判泄漏 | 连接回收有延迟，`sleep 5` 再采。更短的静置会把 TIME_WAIT 当成泄漏 |
+| 编排脚本里 `kill` 子进程后拿到的 rc | `wait` 返回 143（SIGTERM）是「我们主动停的」，不是失败；真失败是 soak.py 自己返回 1。两者要分开判，否则每次长稳都假 FAIL |
 | 长任务输出接 `tail` | 前端看起来像卡死；重定向到文件、结束再读，或后台跑 |
 | 心跳帧进队列 | `Slot` 没有 TYPE 字段，`LEN=0` 会被当成畸形载荷（`payload_err` 虚高）。心跳不进队列 |
 | `writev` 部分写 | 必须按 iovec 偏移把剩余段拷进输出缓冲，不能只记总字节数 |
@@ -242,6 +257,6 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 ## 10. 尚未闭合的 DoD（阶段 8 前不许宣称「完成」）
 
 - 24 h 长稳（DoD 11）：一次都没跑过，`docs/soak-24h.md` 还是模板。
-- 阶段 3 的 30 min FD 稳定档（1800 s）：只跑过 300 s 快速回归。
 
-已闭合（阶段 7）：并发 16/64/128 扫描与延迟分位（DoD 8/9）、`--inline` 对照。
+已闭合：阶段 7 的并发 16/64/128 扫描与延迟分位（DoD 8/9）、`--inline` 对照；
+阶段 3 的 1800 s FD 档（2026-11-30，435 万请求零错、FD 8→8）。

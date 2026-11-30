@@ -328,7 +328,7 @@ def main() -> int:
         th.start()
         soak = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "soak.py"), "--port", str(port),
-             "--pid", str(gw.pid), "--seconds", str(args.soak_seconds),
+             "--pid", str(gw.pid), "--load", "threads", "--seconds", str(args.soak_seconds),
              "--threads", str(args.soak_threads), "--interval", "5", "--settle", "3"],
             capture_output=True, text=True)
         feed_stop.set()
