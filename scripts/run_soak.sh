@@ -83,7 +83,8 @@ if [ "$NO_SHM" != 1 ]; then
   socat -d -d pty,raw,echo=0 pty,raw,echo=0 >/dev/null 2>"$LOG/socat.log" &
   SOCAT_PID=$!
   for _ in $(seq 1 30); do
-    [ "$(grep -c '/dev/pts/' "$LOG/socat.log" 2>/dev/null || echo 0)" -ge 2 ] && break
+    pty_n=$(grep -c '/dev/pts/' "$LOG/socat.log" 2>/dev/null || true)
+    [ "${pty_n:-0}" -ge 2 ] && break
     sleep 0.1
   done
   SIM_PTY=$(grep -o '/dev/pts/[0-9]*' "$LOG/socat.log" | sed -n 1p)

@@ -4,7 +4,8 @@
 三件事：
   1. README 里用反引号引用的相对路径必须存在（防止目录树写「verify_stage1~6.sh」这种漂移）；
   2. 所有 Markdown 表格在同一块内列数一致（`\\|` 转义不算分隔符）；
-  3. 几组必须跨文档一致的数字（单测总数、inline 倍数、多 Reactor 伸缩比）
+  3. 几组必须跨文档一致的数字（单测总数、inline 倍数、多 Reactor 伸缩比、修复后 QPS）
+     + 声称的修复必须真的在当前代码里 + 长稳基线与 HANDOFF 对得上
 
 退出码 = 不一致项数（0 才算过）。不做「语义正确」判断，只抓机械漂移。
 """
@@ -86,6 +87,27 @@ for doc in ("README.md", "docs/HANDOFF.md", "docs/benchmark.md", "docs/stage7-ve
     if len(vals) > 1:
         problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
 
+# 修复后全链路 QPS：benchmark / HANDOFF / soak-24h / acceptance 必须同用原始日志的 5 746.8，
+# 不允许再出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的两轮原始值为 5 696.1 / 5 797.5）
+for doc in ("docs/benchmark.md", "docs/HANDOFF.md", "docs/soak-24h.md", "docs/acceptance.md"):
+    text = read(doc)
+    if "5 746.8" not in text:
+        problems.append(f"{doc} 里找不到修复后全链路 QPS 5 746.8")
+    stale = sorted(set(re.findall(r"5 909(?:\.0)?|6 020\.5", text)))
+    if stale:
+        problems.append(f"{doc} 里仍有无日志支撑的修复后 QPS：{stale}")
+
+# 文档声称 drain_shm 修复时，当前工作副本的代码必须真的带着预检
+# （历史提交里有、本地没有，曾经真的发生过）
+gateway_src = read("src/net/gateway_main.cpp")
+if "if (ring_.pending() == 0) return;" not in gateway_src:
+    problems.append("src/net/gateway_main.cpp 缺少文档声称的 ring_.pending()==0 预检")
+
+# README 不允许残留已过时的状态自相矛盾文案
+for stale_text in ("阶段 8 / 9（未开始）", "仓库尚未初始化", "至今未 `git init`"):
+    if stale_text in readme:
+        problems.append(f"README 里残留过时状态文案：{stale_text}")
+
 # 阶段报告必须给出结论行：阶段 1~7 用「失败项 N」，阶段 0 用「FAIL N / WARN N」
 for p in sorted(glob.glob(os.path.join(ROOT, "docs", "stage*-verify.md"))):
     rel = os.path.relpath(p, ROOT)
@@ -123,11 +145,29 @@ else:
             elif i != hb:
                 problems.append(f"阶段 {st} 基线不一致：logs-index={i}，HANDOFF §2.1={hb}")
 
+        # 长稳基线（阶段 3 的 1800 s 与阶段 8 的 24 h）
+        soak_index = {}
+        for m in re.finditer(
+            r"^\| (3（1800 s）|8（24 h）) \| \[[^\]]+\]\([^)]+\) \| `(soak-\d{8}-\d{6})` \|", idx, re.M
+        ):
+            soak_index[m.group(1)] = m.group(2)
+        soak_handoff = {}
+        for m in re.finditer(r"^\| (3（1800 s）|8（24 h）) \| `(soak-\d{8}-\d{6})` \|", sec, re.M):
+            soak_handoff[m.group(1)] = m.group(2)
+        for label, st in (("3（1800 s）", 3), ("8（24 h）", 8)):
+            si, sh = soak_index.get(label), soak_handoff.get(label)
+            if not si:
+                problems.append(f"logs-index.md 缺长稳基线行：{label}")
+            elif not sh:
+                problems.append(f"HANDOFF §2.1 缺阶段 {st} 的长稳基线行")
+            elif si != sh:
+                problems.append(f"{label} 基线不一致：logs-index={si}，HANDOFF §2.1={sh}")
+
 # ---------- 输出 ----------
 if problems:
     print(f"文档一致性：{len(problems)} 处问题")
     for x in problems:
         print("  -", x)
 else:
-    print(f"文档一致性：OK（{len(DOCS)} 个文档，{len(refs)} 个路径引用，3 组跨文档数字，8 个阶段的日志基线）")
+    print(f"文档一致性：OK（{len(DOCS)} 个文档，{len(refs)} 个路径引用，4 组跨文档数字，修复落地检查，10 个阶段的日志基线）")
 sys.exit(len(problems))

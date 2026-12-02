@@ -1,6 +1,6 @@
 # 阶段 1 验收记录（VM 实测）
 
-> 这份是实测快照，不是模板。原始日志在 VM：`~/work/project-2/logs/stage1-<时间戳>/`
+> 这份是实测快照，不是模板。原始日志在 VM：`~/work/project-2/logs/stage1-20261129-184925/`（基线）。
 > 重跑：`bash scripts/verify_stage1.sh`（无 socat 时自动降级为 Python pty）
 
 ## 环境

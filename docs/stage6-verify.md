@@ -123,7 +123,7 @@ sudo bpftrace scripts/bpftrace_send.bt -p $(pgrep -f 'gateway_proc --port 18097'
 |---|---|
 | 独立客户端 16/64/128 扫描 + `--latency` 出 P50/P95/P99，填 `benchmark.md` | 同机扫描 30.4k / 27.6k / 32.1k QPS（inline）；独立客户端受 VMware host-only 每包 ≈80 µs 限制只到 22k，仅作方向性证据。见 `docs/stage7-verify.md` §2/§4 |
 | 加 `--inline` 与线程池对照 | **4.87× 差距、CPU/请求 −83%、P99 降到 1/3** → 线程池在此响应尺寸下是负收益，保留为可配置 |
-| 多 Reactor / `SO_REUSEPORT` 是否值得做 | 两进程合计 59 663 QPS = 单进程 **2.16×** → 值得做，排期在阶段 8 之后 |
+| 多 Reactor / `SO_REUSEPORT` 是否值得做 | 两进程合计 59 663 QPS = 单进程 **2.16×**（纯 HTTP 口径）→ 当时判定值得做；2026-12-02 修正为**暂缓**（见 `docs/benchmark.md` §8.5） |
 
 ## 跨阶段复现：阶段 7 的 pool 档复测了本报告的基线
 

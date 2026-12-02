@@ -8,8 +8,8 @@
 - **采集不能阻塞**：串口进程只做「读 → 校验 → 入队」，队列满就丢新帧并计数，绝不反压串口（反压会导致上游静默丢数据、且无法计数）。
 - **解析不能崩**：坏 CRC / 超长 `LEN` / 垃圾字节 / 粘包 / 半帧一律只丢 1 字节重扫；10 万帧随机分块零丢失（`test_frame_parser` 64 项）。
 - **HTTP 行为可预测**：每连接同时只允许一个在途请求，响应天然保序，省掉重排序队列；输出积压到 64 KiB 就暂停解析，内存不涨。
-- **性能要有对照**：同一个网关两条执行路径（线程池 / `--inline` 直通），同条件 5 轮 A/B 差 **4.87×**——
-  结论是「这个响应尺寸下线程池不划算」，保留为可配置而不是删掉，因为它提供过载保护。
+- **性能要有对照**：同一个网关两条执行路径（线程池 / `--inline` 直通），纯 HTTP（`--no-shm`）同条件 5 轮 A/B 差 **4.87×**——
+  结论是「纯 HTTP 小响应下线程池不划算」，保留为可配置而不是删掉，因为它提供过载保护；全链路口径另见 `docs/benchmark.md` §8。
 
 技术栈：C++17 + Linux（epoll ET、timerfd、signalfd、eventfd、POSIX 共享内存 + 命名信号量、termios raw）、
 CMake + Ninja、9 个单测共 564 项断言；压测与验收脚本用 Python + 自研 `loadgen`。
@@ -35,7 +35,7 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 
 ## 当前状态
 
-单测 **9 个 / 564 项断言**；仓库已在验收机（VM）上 `git init` 并有连续提交历史（最新 `bdbbe41`），
+单测 **9 个 / 564 项断言**；仓库已在验收机（VM）上 `git init` 并有连续提交历史（性能修复提交 `bdbbe41`，当前 HEAD 以 `git log` 为准），
 但**未配置远端**，CI 因此仍未生效——`.github/workflows/ci.yml` 只是一份本地文件，
 564 项断言眼下靠手工 `ctest` 成立，不能算「被 CI 保护」。
 
@@ -49,7 +49,7 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 | 5 | 线程池 + 背压 | 完成 | `scripts/verify_stage5.sh` | `docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `scripts/verify_stage6.sh` | `docs/stage6-verify.md`、`docs/benchmark.md` |
 | 7 | 集成测试 + 并发压测（`--inline` 对照） | 完成 | `scripts/verify_stage7.sh` + `verify_stage7_client.sh` | `docs/stage7-verify.md`、`docs/benchmark.md` |
-| 8 | 24 h 长稳 | 完成（86 406 s、2.149 亿请求零错、十项判定失败项 0、FD 8→8、RSS +680 KB） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md` |
+| 8 | 24 h 长稳 | 完成（86 406 s、2.149 亿请求零错；原批九项判定全过，第 10 项经事后帧计数核对及后续短测验证；FD 8→8、RSS +680 KB） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md` |
 | 9 | 文档与简历证据 | 进行中（随各阶段文档推进） | — | 本文 + `docs/HANDOFF.md` §8 |
 
 可执行程序：`sensor_proc`（串口采集）、`gateway_proc`（HTTP 网关，含线程池/背压，`--inline` 直通）、
@@ -79,7 +79,7 @@ sensor_sim.py / 真实串口（115200 8N1）
 
 `--inline` 把中间那层换掉：Reactor 解析出请求后直接 `http::route()` + `send_iovec`，
 没有任务队列、完成队列和 eventfd，因此**没有「队列满」这条过载拒绝路径**（`503 + 1009`）；
-但 `--no-shm` 下 `/api/latest` 的 `503 + 1001`（无数据）与执行模式无关，inline 照样返回（实测快 4.87×，见 `docs/stage7-verify.md`）。
+但 `--no-shm` 下 `/api/latest` 的 `503 + 1001`（无数据）与执行模式无关，inline 照样返回（纯 HTTP 实测快 4.87×，见 `docs/stage7-verify.md`）。
 
 四条硬边界（改代码前先读）：Reactor 独占连接与写操作；工作线程不持有 socket；每连接一个在途请求；
 写回只发生在 Reactor。细节见 [`docs/architecture.md`](docs/architecture.md)。
@@ -185,7 +185,7 @@ python3 tools/check_docs_consistency.py    # README 声称的产物/数字是否
 它只抓机械漂移（引用了不存在的文件、表格列数不齐、单测总数对不上），不判断结论对不对。
 
 CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ctest」；端到端脚本需要 socat/PTY/固定端口，不进 CI 以免 flaky。
-但**仓库尚未初始化，workflow 还没真正跑过一次**——初始化后第一次 push 才算数。
+但**仓库虽已初始化、却未配置远端，workflow 还没真正跑过一次**——第一次 push 后 CI 才算生效。
 
 ## 分阶段验收
 
@@ -220,7 +220,7 @@ CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ct
 
 > 系统调用行来自单独的 strace 轮（只有 294 QPS，因为逐次记录开销极大），**不能和 QPS 横着读**。
 
-**执行模式 A/B**（阶段 7，同机 16 连接 × 8 在途，5 轮中位数）
+**执行模式 A/B**（阶段 7，同机纯 HTTP `--no-shm`，16 连接 × 8 在途，5 轮中位数）
 
 | 指标 | pool（默认） | `--inline` | 差值 |
 |---|---:|---:|---:|
@@ -232,15 +232,16 @@ CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ct
 即**单 Reactor 打满一个核**；两进程实验 59.7k（2.16×）说明加 Reactor 能近线性扩展，
 但那不是单端口 `SO_REUSEPORT` 的验证（见 `docs/stage7-verify.md` §3 的实验条件）。
 
-**结论的方向**：这个响应尺寸（≈330 B）下线程池是负收益，`--inline` 快 4.87×；
+**结论的方向**：纯 HTTP（`--no-shm`）的 ≈330 B 小响应下，线程池是负收益，`--inline` 快 4.87×；
 默认仍走 pool，因为它提供队列满时的 `503/1009` 过载保护，而 inline 没有这条路径。
+全链路 pool 修复每请求信号量争用后，两轮均值为 5 746.8 QPS；修复后尚未复测全链路 inline，不能外推 4.87×。
 
-### 阶段 8 / 9（未开始）
+### 阶段 8 / 9 当前状态
 
-| 阶段 | 计划 | 入口 |
+| 阶段 | 状态 | 入口 |
 |---|---|---|
-| 8 | 24 h 长稳。判据拆三项：FD 停压静置后回空载基线、RSS 看趋势与峰值（不要求精确回初值）、请求质量（错误/丢帧/溢出）。一行启动：`setsid bash scripts/run_soak.sh 86400 16 8 </dev/null >/tmp/soak.log 2>&1 &` | `scripts/run_soak.sh`（含 PTY→sensor→shm→网关全链路编排）+ `tools/soak.py`（只采样）+ `build/loadgen`（负载） |
-| 9 | 文档与简历证据：数字只来自实测日志，未跑完的不写「已完成」 | 本文 + `docs/HANDOFF.md` §8 + `docs/stage*-verify.md` |
+| 8 | **已完成 24 h 长稳**：86 406 s、2.149 亿请求零错、FD 8→8、RSS +680 KB。原批执行九项判定；现行脚本已增至十项，第 10 项由原批帧计数事后核对并在后续短测中验证 | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen`，报告见 `docs/soak-24h.md` |
+| 9 | **进行中**：数字只来自实测日志，文档随新增证据继续收尾 | 本文 + `docs/HANDOFF.md` §8 + `docs/stage*-verify.md` |
 
 ## 联调（阶段 1~7 已可用）
 
@@ -264,7 +265,7 @@ socat -d -d pty,raw,echo=0 pty,raw,echo=0
 ./build/sensor_proc --device /dev/pts/3 --shm edge-gateway --stats-ms 2000
 
 # 终端 3：HTTP 网关（--threads/--queue 控线程池，--sndbuf 做背压实验，--send-mode 做发送对照，
-#        --inline 走「Reactor 内直接路由」的直通模式，实测比线程池快 4.87×）
+#        --inline 走「Reactor 内直接路由」的直通模式，纯 HTTP 实测比线程池快 4.87×）
 ./build/gateway_proc --port 8080 --threads 2 --queue 512
 
 # 终端 4：模拟器，500 帧/s 灌 10000 帧 ≈ 20 s（默认 50 帧/s 要 200 s，别以为卡死）
@@ -307,7 +308,7 @@ python3 tools/sensor_sim.py --device /dev/pts/4 --mode noise  --count 1000   # �
 - 协议规范：[`docs/protocol.md`](docs/protocol.md)（帧协议 v1，已冻结）
 - HTTP 接口：[`docs/http-api.md`](docs/http-api.md)（v1.1：阶段 4 冻结 v1，阶段 5 增补 `1009` 与 7 个统计字段）
 - 架构说明：[`docs/architecture.md`](docs/architecture.md)
-- 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发 × 链路三维：pool/inline A/B、16/64/128 扫描、全链路 vs 纯 HTTP（帧处理占 58% 吞吐）、P50/P95/P99、独立客户端）
+- 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发 × 链路三维：pool/inline A/B、16/64/128 扫描、全链路 vs 纯 HTTP、P50/P95/P99、独立客户端；曾误判「帧处理占 58% 吞吐」，后定位为每请求信号量锁争用并修复）
 - 阶段验收：[`docs/stage0-verify.md`](docs/stage0-verify.md) … [`stage7-verify.md`](docs/stage7-verify.md)（每阶段一份，含命令、断言与实测数字）
 - 验收日志索引：[`docs/logs-index.md`](docs/logs-index.md)（VM 上 23 个 `logs/stage*` 目录 → 阶段/结论/哪批是基线；`logs/` 不入库，重建机器后靠它说清来龙去脉）
 - 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（24 h 实测：2.149 亿请求零错、FD 8→8、RSS +680 KB、帧链路零丢帧；§4 记录一次宿主侧吞吐阶跃）
@@ -347,8 +348,8 @@ docs/             HANDOFF / protocol / http-api / architecture / benchmark /
 - HTTP 仅 GET + Content-Length + keep-alive，无 TLS/HTTP2/chunked 与鉴权。
 - 共享内存容量固定，不支持动态扩容；SPSC 只允许**一个消费者**，别同时起两个网关挂同一个 `--shm`。
 - 单 Reactor：压测期 Reactor 线程占**网关进程自身 CPU** 的 74%（= `/proc/<pid>/task/*/stat` 里主线程 tick ÷ 全线程 tick，
-  6 s 窗口；进程合计约 1.14 核，即 4 vCPU 整机的 28%）。这是本机吞吐的上限来源。阶段 7 已定量：两个网关进程合计 59.7k QPS = 单进程 **2.16×**，
-  结论是值得做，但落地要解共享内存单消费者与连接分片，排期在阶段 8 之后（`docs/stage7-verify.md` §3）。
+  6 s 窗口；进程合计约 1.14 核，即 4 vCPU 整机的 28%）。纯 HTTP inline 实验中两个网关进程合计 59.7k QPS = 单进程 **2.16×**，
+  证明有扩展空间；但修复后全链路 pool 离纯 HTTP inline 单核上限仍有约 5 倍余量，当前没有实施多 Reactor 的收益前提，暂缓（`docs/benchmark.md` §8.5）。
 - 压测为同机口径，QPS 不代表独立服务器性能；`benchmark.md` 里的绝对数字只对这台 4 vCPU VM 成立。
 - 压测客户端与延迟分位：wrk 在本机不可用（不在 apt 源、snap 不可用），统一用自带 `loadgen`；
   自阶段 7 起它出 P50/P95/P99（`--latency`，按连接内 FIFO 配对算 RTT 到响应头首字节），

@@ -35,7 +35,7 @@
 | 0 | 环境、协议冻结、骨架 | 完成 | `docs/protocol.md`、`tests/test_crc16.cpp`(22 项)、`docs/stage0-verify.md`（FAIL 0 / WARN 4） |
 | 1 | 串口采集 + 帧解析 + 模拟器 | 完成 | `tests/test_frame_parser.cpp`(64 项)、`docs/stage1-verify.md` |
 | 2 | 共享内存 SPSC 队列 | 完成 | `tests/test_shm_ring.cpp`(48 项)、`docs/stage2-verify.md` |
-| 3 | 单 Reactor + epoll ET | 完成（功能 + 300 s 回归；**1800 s FD 验收待补**） | `tests/test_event_loop.cpp`(34 项)、`docs/stage3-verify.md` |
+| 3 | 单 Reactor + epoll ET | 完成（功能 + 300 s 回归 + **1800 s FD 档**：435 万请求零错、FD 8→8） | `tests/test_event_loop.cpp`(34 项)、`docs/stage3-verify.md` |
 | 4 | HTTP 增量解析 + 部分写 | 完成 | `tests/test_http_parser.cpp`(62)、`test_partial_write.cpp`(27)、`docs/stage4-verify.md` |
 | 5 | 线程池 + 背压 | 完成 | `tests/test_thread_pool.cpp`(258)、`test_router.cpp`(33)、`docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `tests/test_send_modes.cpp`(16)、`docs/stage6-verify.md`、`docs/benchmark.md` |
@@ -53,32 +53,28 @@ Git 历史没有回填（见 §9 第 1 条），所以**每阶段的完成凭据
 | 1 | `stage1-20261129-184925` | 失败项 0（整脚本 64 s，13 项断言） |
 | 2 | `stage2-20261129-174339` | 失败项 0（`got=100000 gaps=0`） |
 | 3 | `stage3-20261129-165726` | 失败项 0 |
+| 3（1800 s） | `soak-20261130-193606` | 失败项 0（435 万请求零错、FD 8→8、RSS +616 KB） |
 | 4 | `stage4-20261129-185206` | 失败项 0（15 项汇总 / 13 项 HTTP 明细，含采集暂停） |
 | 5 | `stage5-20261129-171223` | 失败项 0 |
 | 6 | `stage6-20261129-172445` | 失败项 0（3 轮中位数） |
 | 7 | `stage7-20261129-182837` | 失败项 0（A/B 与扫描各 5 轮；独立客户端 `logs/stage7-client-20261129-182011`） |
-| 8 | `soak-20261201-110346` | 失败项 0（86 406 s / 24 h，2.149 亿请求零错，健康 288/288，FD 8→8，RSS +680 KB） |
+| 8（24 h） | `soak-20261201-110346` | 失败项 0（86 406 s / 24 h，2.149 亿请求零错，健康 288/288，FD 8→8，RSS +680 KB） |
 
 > 上表只列**基线**批次。全部 23 个目录（含 3 个先失败后修的批次）见 [`docs/logs-index.md`](logs-index.md)；
 > `logs/` 在 `.gitignore` 里，原始日志不入库，重建 VM 后靠那份索引说清来龙去脉。
 
-### 2.2 仓库初始化（一次性，尚未执行）
+### 2.2 仓库初始化（已完成，历史不回填）
 
-```bash
-cd ~/work/project-2
-chmod +x scripts/*.sh scripts/*.bt tools/*.py
-git init
-git add .
-git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool -> backpressure)"
-```
+仓库已在验收机 `~/work/project-2` 初始化：2026-11-30 一次性 bootstrap（`8e8a194`），
+之后每次实质性改动单独提交，当前 HEAD 以 `git log` 为准；**未配置远端**，CI 因此未生效。
 
-历史**不回填**：阶段 0~7 已经做完，不要把历史改写成 8 个提交——那是假证据。
-一次性 bootstrap + 本文件 §2.1 的时间线才是可核对的凭据。第一次 push 之后 CI 才真正生效。
+历史**不回填**：阶段 0~7 的验收日志在 bootstrap 之前就已完成，不要把历史改写成 8 个提交——那是假证据。
+时间线证据以本文件 §2.1 + `docs/logs-index.md` 为准。第一次 push 之后 CI 才真正生效。
 
 > 2026-11-30 只动了测试与文档（新增 `frame_parser` 缓冲下限 5 项、`e2e` 坏载荷 2 项、`sensor_sim --mode badlen`），
 > **产品代码零改动**，所以性能数字仍取 11-29 那批，没有第三套口径。单测从 559 → 564、e2e 从 11 → 13 项。
 
-阶段 0 没有 `logs/` 产物（环境自检只打印），以 `docs/protocol.md` 冻结与 `tests/test_crc16.cpp` 为准。
+阶段 0 的 `logs/` 产物是两个 `env_check.log`（`stage0-20261130-161639` / `stage0-20261130-163010`，无 `report.md`），以 `docs/protocol.md` 冻结与 `tests/test_crc16.cpp` 为准。
 
 一键验收脚本：`scripts/env_check.sh`、`verify_stage1.sh` ~ `verify_stage7.sh`
 （阶段 7 的独立客户端另跑 `verify_stage7_client.sh`，必须在**客户端那台机器**上执行）。
@@ -112,8 +108,8 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
    - 唯一差别是**没有「线程池任务队列满」这条过载拒绝路径**（`503 + code 1009`），因为没有队列可满；
      `--no-shm` 下 `/api/latest` 的 `503 + code 1001` 是独立的「无数据」路径，**与执行模式无关，inline 照样返回**。
    - `--inline` 下 `/api/stats` 的 `pool_queue/pool_busy/pool_executed/pool_rejected` 恒为 0，字段集合不变。
-   - **默认仍是 pool**：inline 快 4.87×，但它把慢处理直接压在 Reactor 上，没有过载保护。别因为快就改默认。
-9. **不做**：TLS/HTTP2/chunked/鉴权/前端。多 Reactor 已判定「值得做」（两进程 2.16×），排期见 §4.2 第 3 条。
+   - **默认仍是 pool**：纯 HTTP（`--no-shm`）下 inline 快 4.87×，但它把慢处理直接压在 Reactor 上，没有过载保护。别因为快就改默认。
+9. **不做**：TLS/HTTP2/chunked/鉴权/前端。多 Reactor：纯 HTTP 双进程实验显示 2.16× 扩展性，但当前全链路 pool 场景无实施收益前提，**暂缓**（见 `docs/benchmark.md` §8.5）。
 
 ## 4. 阶段 7 已闭合 / 阶段 8 待办
 
@@ -121,11 +117,11 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 
 | 原待办 | 结果 |
 |---|---|
-| `--inline` 对照，量化线程池是否负收益 | **负收益**：同机 16×8、5 轮中位数 pool 5 808.8 QPS / inline 28 299.4 QPS（4.87×），CPU/请求 198.5→34.0 µs，P99 26.4→8.4 ms。默认仍是 pool（保留过载保护），`--inline` 作为可配置项 |
+| `--inline` 对照，量化线程池是否负收益 | **负收益（纯 HTTP `--no-shm` 口径）**：同机 16×8、5 轮中位数 pool 5 808.8 QPS / inline 28 299.4 QPS（4.87×），CPU/请求 198.5→34.0 µs，P99 26.4→8.4 ms。默认仍是 pool（保留过载保护），`--inline` 作为可配置项 |
 | 独立客户端 16/64/128 扫描 + 延迟分位 | 同机扫描（128×8 = 32.1k QPS）已补进 `benchmark.md`；独立客户端（Windows→VM）只到 22k，原因可测（每包 ≈80 µs 跨 VM 成本），只作方向性证据 |
 | `loadgen --latency` | 已实现（每请求 RTT + P50/P95/P99），并补 `--rcvbuf`、`--host` 与 Windows 编译分支 |
 | `soak.py` + `integration_pty.py` 串成端到端 | `tests/e2e_pipeline.py`，pool/inline 各一遍全 PASS，13 项断言（含坏载荷 `payload_err` 正向路径） |
-| 多 Reactor 决策 | 2 进程实验 59 663 QPS = **2.16×** 单进程 → **值得做**，本轮不实现 |
+| 多 Reactor 决策 | 2 进程实验 59 663 QPS = **2.16×** 单进程（纯 HTTP 口径）→ 扩展性成立；修复后全链路场景暂无收益前提，**暂缓** |
 | `docs/stage7-verify.md` + `scripts/verify_stage7.sh` | 已产出（另有 `verify_stage7_client.sh`） |
 
 ### 4.2 下一步（带完成定义）
@@ -133,8 +129,8 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 优先级 | 任务 | 完成定义（DoD） | 状态 | 证据落点 |
 |---|---|---|---|---|
 | ~~P0~~ | 阶段 3 的 1800 s FD 档 | 435 万请求零错、FD 8→8、RSS +616 KB、九项判定全 PASS | ✅ **完成**（2026-11-30 20:06，`logs/soak-20261130-193606`） | `docs/stage3-verify.md` |
-| ~~**P0**~~ | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | ✅ **完成**（2026-12-02 11:03，86 406 s，2.149 亿请求零错，十项判定失败项 0；期间一次 −12.7% 吞吐阶跃归因宿主 CPU 频率，不影响稳定性判定） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
-| **P1** | 多 Reactor / `SO_REUSEPORT` | 单进程多 Reactor 跑通，同条件吞吐 ≥ 1.8× 单 Reactor，且 `/api/stats` 聚合正确、SPSC 消费者归属明确 | 决策已出（2 进程 2.16×），未实现 | `docs/stage7-verify.md` §3 |
+| ~~**P0**~~ | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | ✅ **完成**（2026-12-02 11:03，86 406 s，2.149 亿请求零错；原批执行九项判定全过，第 10 项帧链路由事后帧计数核对并在后续短测中验证；期间一次 −12.7% 吞吐阶跃归因宿主 CPU 频率，不影响稳定性判定） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
+| **P1** | 多 Reactor / `SO_REUSEPORT` | 单进程多 Reactor 跑通，同条件吞吐 ≥ 1.8× 单 Reactor，且 `/api/stats` 聚合正确、SPSC 消费者归属明确 | **暂缓**：纯 HTTP 双进程 2.16× 证明扩展性，但当前全链路 pool 离单核上限约 5 倍，无实施收益前提 | `docs/stage7-verify.md` §3、`docs/benchmark.md` §8.5 |
 | **P2** | TSan 小规模复跑 | 加多 Reactor 前，`setarch -R` 下跑 thread_pool + router 并发用例，无报告 | 可选 | `docs/stage5-verify.md` Sanitizer 节 |
 
 顺序理由：**1800 s 是 24 h 的前置门槛**——30 min 内 FD 就开始漂移的话，跑 24 h 只是把问题放大 48 倍。
@@ -197,7 +193,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 演示脚本先起网关、后起 sensor，`/api/latest` 恒 1001 | `sensor_proc` 用 `create()`，入口会 `cleanup_stale()` 再新建队列；网关若先挂载，映射的是马上被 unlink 的旧队列，生产者写新的、消费者读旧的 → `frames_ok` 恒 0。**必须生产者先建、消费者后挂**（`scripts/run_demo.sh` 踩过，已改成先起 sensor 并等 `/dev/shm/<name>` 出现） |
 | `buf_overflow` 看着像水位计，其实恒为 0 | `FrameParser` 构造函数把 `cap` clamp 到 ≥ `kMaxFrameLen`(524)，合法帧永远装得下，`room==0` 分支**不可达**。它是契约兜底（`/api/stats` 已暴露），不是背压指标。看到它非 0 = 有人改了 cap 下限策略；`test_frame_parser` 用例 11b 守着「不误报」 |
 | 以为 `payload_err` 有单测 | 它的触发路径在网关 `drain_shm()`（`LEN≠8`），不在解析器，纯单测碰不到。`test_router` 只测了字段序列化。正向路径靠 `e2e_pipeline.py` 的「坏载荷」段：`sensor_sim --mode badlen` 造 LEN=4 的 DATA 帧，断言 `payload_err` 精确 +4、快照停在最后好帧 |
-| 每请求一次 `drain_shm()` 把全链路吞吐砍掉 58% | `make_snapshot()` 每个请求都调 `drain_shm()`，而 `ShmRing::pop(s, 0)` 走 `sem_timedwait`（timeout=0）——即使立即超时也要取内核信号量锁，与生产者每秒 200 次的 `sem_post` 争用。实测全链路 2 392 qps→修复后 5 909 qps，p50 52.9→22.7 ms。**修法只是开头加一行 `if (ring_.pending() == 0) return;`**（两个 atomic 读）。当时误判成「帧处理吃 58% CPU」，但 perf 里 `drain_shm` 占比 <0.3%、gateway 只用 0.617 核——**CPU 使用率和吞吐都看不出真因，方向错了会去优化错的代码** |
+| 每请求一次 `drain_shm()` 把全链路吞吐砍掉 58% | `make_snapshot()` 每个请求都调 `drain_shm()`，而 `ShmRing::pop(s, 0)` 走 `sem_timedwait`（timeout=0）——即使立即超时也要取内核信号量锁，与生产者每秒 200 次的 `sem_post` 争用。实测全链路 2 392 qps→修复后 5 746.8 qps（两轮 5 696.1 / 5 797.5），p50 52.9→22.7 ms。**修法只是开头加一行 `if (ring_.pending() == 0) return;`**（两个 atomic 读）。当时误判成「帧处理吃 58% CPU」，但 perf 里 `drain_shm` 占比 <0.3%、gateway 只用 0.617 核——**CPU 使用率和吞吐都看不出真因，方向错了会去优化错的代码** |
 
 ## 6. 工作方式约定（用户偏好）
 
@@ -212,14 +208,14 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 
 ```
 读 D:\project-2\docs\HANDOFF.md、docs/protocol.md、docs/http-api.md，
-按「§4.2 下一步」继续：先补阶段 3 的 1800 s FD 档（30 min 门槛），
-再做 24 h 长稳（DoD 11，FD 用停压静置后回基线、RSS 看趋势与峰值，别要求精确回初值）；
-最后按 §4.2 第 3 条评估多 Reactor（决策已出：2 进程 2.16×，但那不是单端口 REUSEPORT 的验证）。
-产出 docs/soak-24h.md 与 scripts/run_soak.sh，更新 HANDOFF 与 README。
+按「§4.2 下一步」继续：阶段 3 的 1800 s FD 档与阶段 8 的 24 h 长稳均已完成
+（证据见 §2.1）；多 Reactor 当前无收益前提、暂缓。
+开工先跑 `python3 tools/check_docs_consistency.py`（退出码 0）与 `ctest`（9/9），
+再处理文档与简历证据收尾；改代码后同步 VM 构建并实测。
 环境用 ssh ubuntu-vm，工程在 ~/work/project-2，改完同步过去构建并实测。
 ```
 
-> 阶段 0~7 已完成并实测（最新证据见 §2.1）。开工前先确认两件事：
+> 阶段 0~8 已完成并实测（最新证据见 §2.1）。开工前先确认两件事：
 > ① 长稳判据不能用「压测期 FD min/max 差」，要用「停压静置后 FD 回空载基线」；
 > ② 24 h 期间不要在同一台 VM 上跑别的压测，否则 CPU/内存数字全作废。
 
@@ -233,7 +229,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 4 | keep-alive 1000 连发全 200；1 字节分段 OK；431/413/400/404/405 全对；慢客户端 300 流水线响应零截断；采集暂停 5 s 后 `age_ms` 6936→12019；`requests=1310 bad=4 payload_err=0 dropped=0` |
 | 5 | 543 个单测全过（**阶段 5 当时的快照**：新增 thread_pool 258 + router 33；现为 564，见 §2.1 注）；并发 8/32/128 → 2204/2117/1950 QPS（Python 客户端上限）零错配；背压 `out_peak=65586`、慢客户端 600/600 完整响应、探针 P99 2.9 ms；SIGTERM 35 ms、`clean=1 abandoned=0`；ASan/TSan 均无报告 |
 | 6 | 发送系统调用 **1.00 vs 2.00 次/响应**（strace 1178:0 / 0:1732）；每模式 3 轮取中位数：two-send 吞吐 −12.6%、CPU +13.0%，组内极差 ±2%；本机 5.1~5.9k QPS（loadgen，**pool 模式**）；Reactor 占**网关进程 CPU** 74%（≈1.14 核 = 4 vCPU 整机 28%） |
-| 7 | `--inline` vs pool（同机 16×8，5 轮中位）：**5 809 → 28 299 QPS（4.87×）**，CPU/请求 198.5 → 34.0 µs（−82.9%），P99 26.4 → 8.4 ms；64×1：7 919 → 22 066（+178.7%）；同机扫描 16/64/128×p8 → 30.4k / 27.6k / 32.1k，CPU/请求 31–36 µs（**单 Reactor 满 1 核**）；两进程合计 59.7k = 单进程 2.16×；独立客户端（Windows→VM）16×8: 3 238(pool) / 5 446(inline)，128×8: 22 462（受每包 ≈80 µs 跨 VM 成本限制）；e2e 11 项全 PASS（11-30 扩到 13 项，补 `payload_err` 正向路径），`frames_ok=1188 dropped=0` |
+| 7 | `--inline` vs pool（同机 · 纯 HTTP `--no-shm`，16×8，5 轮中位）：**5 809 → 28 299 QPS（4.87×）**，CPU/请求 198.5 → 34.0 µs（−82.9%），P99 26.4 → 8.4 ms；64×1：7 919 → 22 066（+178.7%）；同机扫描 16/64/128×p8 → 30.4k / 27.6k / 32.1k，CPU/请求 31–36 µs（**单 Reactor 满 1 核**）；两进程合计 59.7k = 单进程 2.16×（纯 HTTP 口径）；独立客户端（Windows→VM）16×8: 3 238(pool) / 5 446(inline)，128×8: 22 462（受每包 ≈80 µs 跨 VM 成本限制）；e2e 11 项全 PASS（11-30 扩到 13 项，补 `payload_err` 正向路径），`frames_ok=1188 dropped=0` |
 
 ## 9. 与原方案的偏差（唯一登记处）
 
@@ -243,12 +239,12 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 
 | # | 原计划（方案条款） | 实际做法 | 原因 | DoD 折算 |
 |---|---|---|---|---|
-| 1 | 每阶段一次 Git 提交，历史按阶段可读（§4、DoD 12） | 仓库至今未 `git init`；计划一次性 bootstrap + 后续阶段各一次 | 单人开发、无远端；阶段内多次重写，回填出来的历史是假证据 | DoD 12 → 「时间线与证据在 §2.1」 |
+| 1 | 每阶段一次 Git 提交，历史按阶段可读（§4、DoD 12） | 仓库已于 2026-11-30 一次性 bootstrap（`8e8a194`）并持续提交；未配置远端，阶段验收日志先于对应提交（不回填） | 单人开发、无远端；阶段内多次重写，回填出来的历史是假证据 | DoD 12 → 「时间线与证据在 §2.1」 |
 | 2 | bpftrace 有原始统计（阶段 6 工作项 2、DoD 9） | `strace -e trace=writev,sendto` 逐次计数；`scripts/bpftrace_send.bt` 保留未跑 | VM `sudo` 要密码、`CapEff=0`——**不是**内核受限，换台有 root 的机器就能跑 | DoD 9 → 「有原始统计（bpftrace 或 strace），1:2 可复现」 |
 | 3 | wrk 三轮压测（阶段 7、DoD 8） | 自带 `build/loadgen`（单线程 epoll）；阶段 6 已用它出 3 轮中位数 | wrk 不在 apt 源、snap 不可用、装不上 | DoD 8 → 「有原始日志与三轮对比；允许等价客户端但须写明口径」 |
 | 4 | TSan 小规模运行（阶段 7、DoD 7） | 阶段 5 跑过一次并留结论（含 libtsan 误报规避）；常规验收不跑 | TSan 把 6 s 压测拖成分钟级；本机 libtsan 对「双 condvar 共用 mutex」误报 | DoD 7 → 「ASan/UBSan 必过；TSan 在涉线程阶段留结论」 |
 | 5 | `protocol.md` 与头文件由「CI 或脚本」比对（§2.2） | 新增 `tools/check_protocol_consts.py`，接进 CI，含负向用例 | 原条款无人执行 | DoD 2 补「脚本通过」 |
-| 6 | 阶段 3 验收：运行 30 分钟后 FD 稳定（§5 阶段 3） | 验收脚本默认 300 s；1800 s 档留到阶段 8 前 | 日常回归要快 | 文档写明两档，30 min 结果待补 |
+| 6 | 阶段 3 验收：运行 30 分钟后 FD 稳定（§5 阶段 3） | 验收脚本默认 300 s；1800 s 档已于 2026-11-30 完成 | 日常回归要快 | 已闭合：1800 s 结果见 `docs/stage3-verify.md` |
 | 7 | 阶段 6 记录 P50/P95/P99（阶段 6 工作项 5） | 阶段 6 当时只出 QPS / CPU / 系统调用；**阶段 7 补齐**：`loadgen --latency` + 16/64/128 三档扫描 | 阶段 6 的 `loadgen` 没有延迟采样，硬凑就是假数据 | DoD 9 现含延迟分位，数据见 `docs/stage7-verify.md` §2 |
 | 8 | `timer_queue.cpp`（§4 目录） | 无此文件，定时逻辑在 `gateway_main.cpp::on_tick()` | 单 Reactor 只有一个 timerfd，独立类无内容可放 | 无影响（方案 §4 已注明） |
 | 9 | `shm_layout.h` 在 `src/ipc/`（§4 目录） | 在 `include/ipc/` | 跨进程 ABI 属于头文件 | 无影响（方案 §4 已更正） |
@@ -256,9 +252,12 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 11 | 阶段 4「首次发送优先 `writev`」与阶段 6「改造为 `writev`」两处工作项重叠 | 阶段 4 落地 `writev` 发送；阶段 6 用 `--send-mode two-send` 做 A/B，把开关保留下来 | 原方案两处描述重复，实际是「一次实现 + 一次对照」 | 无影响：DoD 10 按「有 1:2 原始统计且可复现」判 |
 | 12 | 阶段 0 验收「`env_check.sh` 输出 FAIL = 0」 | 2026-11-30 首跑 FAIL 4（缺 `clang++`/`git`/`curl` + git 身份未配）；**当日补装后 FAIL 0**，git 身份用项目占位 `edge-gateway <ci@edge-gateway.local>` | 这台 VM 的包原本是零散手装的，漏了这三个；工程本身用 g++，clang++ 仅为满足方案清单 | 已闭合：`docs/stage0-verify.md` 记录两次结果；README 联调命令与 DoD 13 现在都可兑现 |
 
-## 10. 尚未闭合的 DoD（阶段 8 前不许宣称「完成」）
+## 10. 尚未闭合的 DoD
 
-- 24 h 长稳（DoD 11）：一次都没跑过，`docs/soak-24h.md` 还是模板。
+当前无未闭合的 DoD。已闭合的关键项：
 
-已闭合：阶段 7 的并发 16/64/128 扫描与延迟分位（DoD 8/9）、`--inline` 对照；
-阶段 3 的 1800 s FD 档（2026-11-30，435 万请求零错、FD 8→8）。
+- 24 h 长稳（DoD 11）：2026-12-02 跑满 86 406 s，失败项 0，报告 `docs/soak-24h.md`。
+- 阶段 3 的 1800 s FD 档：2026-11-30 完成，435 万请求零错、FD 8→8。
+- 阶段 7 的并发 16/64/128 扫描与延迟分位（DoD 8/9）、`--inline` 对照。
+
+多 Reactor 为「有意暂缓」（当前无收益前提），不属未闭合 DoD，依据见 `docs/benchmark.md` §8.5。
