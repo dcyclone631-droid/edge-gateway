@@ -197,6 +197,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 演示脚本先起网关、后起 sensor，`/api/latest` 恒 1001 | `sensor_proc` 用 `create()`，入口会 `cleanup_stale()` 再新建队列；网关若先挂载，映射的是马上被 unlink 的旧队列，生产者写新的、消费者读旧的 → `frames_ok` 恒 0。**必须生产者先建、消费者后挂**（`scripts/run_demo.sh` 踩过，已改成先起 sensor 并等 `/dev/shm/<name>` 出现） |
 | `buf_overflow` 看着像水位计，其实恒为 0 | `FrameParser` 构造函数把 `cap` clamp 到 ≥ `kMaxFrameLen`(524)，合法帧永远装得下，`room==0` 分支**不可达**。它是契约兜底（`/api/stats` 已暴露），不是背压指标。看到它非 0 = 有人改了 cap 下限策略；`test_frame_parser` 用例 11b 守着「不误报」 |
 | 以为 `payload_err` 有单测 | 它的触发路径在网关 `drain_shm()`（`LEN≠8`），不在解析器，纯单测碰不到。`test_router` 只测了字段序列化。正向路径靠 `e2e_pipeline.py` 的「坏载荷」段：`sensor_sim --mode badlen` 造 LEN=4 的 DATA 帧，断言 `payload_err` 精确 +4、快照停在最后好帧 |
+| 每请求一次 `drain_shm()` 把全链路吞吐砍掉 58% | `make_snapshot()` 每个请求都调 `drain_shm()`，而 `ShmRing::pop(s, 0)` 走 `sem_timedwait`（timeout=0）——即使立即超时也要取内核信号量锁，与生产者每秒 200 次的 `sem_post` 争用。实测全链路 2 392 qps→修复后 5 909 qps，p50 52.9→22.7 ms。**修法只是开头加一行 `if (ring_.pending() == 0) return;`**（两个 atomic 读）。当时误判成「帧处理吃 58% CPU」，但 perf 里 `drain_shm` 占比 <0.3%、gateway 只用 0.617 核——**CPU 使用率和吞吐都看不出真因，方向错了会去优化错的代码** |
 
 ## 6. 工作方式约定（用户偏好）
 
