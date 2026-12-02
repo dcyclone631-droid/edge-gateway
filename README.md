@@ -35,9 +35,9 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 
 ## 当前状态
 
-单测 **9 个 / 564 项断言**；仓库已在验收机（VM）上 `git init` 并有连续提交历史（性能修复提交 `bdbbe41`，当前 HEAD 以 `git log` 为准），
-但**未配置远端**，CI 因此仍未生效——`.github/workflows/ci.yml` 只是一份本地文件，
-564 项断言眼下靠手工 `ctest` 成立，不能算「被 CI 保护」。
+单测 **9 个 / 564 项断言**；仓库已托管在 GitHub（[`dcyclone631-droid/edge-gateway`](https://github.com/dcyclone631-droid/edge-gateway)），
+`main` 分支有连续提交历史，GitHub Actions 已执行「常量比对 → 构建 → ctest」并通过（9/9）。
+提交前仍建议在本地或 VM 跑一遍 `ctest`，CI 不是本地验证的替代品。
 
 | 阶段 | 内容 | 状态 | 一键验收 | 实测记录 |
 |---|---|---|---|---|
@@ -184,8 +184,8 @@ python3 tools/check_docs_consistency.py    # README 声称的产物/数字是否
 `check_docs_consistency.py` 是同一思路的文档版：改完文档、删了脚本或改了数字就顺手跑一次，
 它只抓机械漂移（引用了不存在的文件、表格列数不齐、单测总数对不上），不判断结论对不对。
 
-CI 现状（`.github/workflows/ci.yml`）：跑「常量比对 → 构建 → ctest」；端到端脚本需要 socat/PTY/固定端口，不进 CI 以免 flaky。
-但**仓库虽已初始化、却未配置远端，workflow 还没真正跑过一次**——第一次 push 后 CI 才算生效。
+CI 现状（`.github/workflows/ci.yml`）：已接入 GitHub Actions，push 到 `main` 会跑「常量比对 → 构建 → ctest」，首次运行已通过（9/9）。
+端到端脚本需要 socat/PTY/固定端口，不进 CI 以免 flaky；它们仍以本地/VM 的 `logs/stage*` 为准。
 
 ## 分阶段验收
 

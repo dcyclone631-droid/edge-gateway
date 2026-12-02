@@ -71,7 +71,7 @@ git config --global init.defaultBranch main
 | 帧协议冻结（字段、字节序、CRC 范围、异常表） | `docs/protocol.md`；`tools/check_protocol_consts.py` 比对 5 个长度常量 + CRC poly/init，退出码 0 |
 | C++ / Python 两侧 CRC 一致（`"123456789" → 0x29B1`、示例帧 `→ 0xF260`） | `tests/test_crc16.cpp`(22 项)、`tools/frame_codec.py --selftest` |
 | 工程骨架可构建、9 个测试可跑 | `cmake -S . -B build -G Ninja` + `ctest`（9/9，564 项） |
-| CI 定义（常量比对 → 构建 → ctest） | `.github/workflows/ci.yml`（仓库尚无远端，未生效） |
+| CI 定义（常量比对 → 构建 → ctest） | `.github/workflows/ci.yml`（已推送 GitHub，首次 CI 通过） |
 
 ## 自检脚本的一处误报（已知，不影响结论）
 
