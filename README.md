@@ -48,7 +48,7 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 | 5 | 线程池 + 背压 | 完成 | `scripts/verify_stage5.sh` | `docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `scripts/verify_stage6.sh` | `docs/stage6-verify.md`、`docs/benchmark.md` |
 | 7 | 集成测试 + 并发压测（`--inline` 对照） | 完成 | `scripts/verify_stage7.sh` + `verify_stage7_client.sh` | `docs/stage7-verify.md`、`docs/benchmark.md` |
-| 8 | 24 h 长稳（**先补阶段 3 的 1800 s 档**） | 未开始（工具已就绪） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md`（模板） |
+| 8 | 24 h 长稳 | 完成（86 406 s、2.149 亿请求零错、九项判定失败项 0、FD 8→8、RSS +680 KB） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md` |
 | 9 | 文档与简历证据 | 进行中（随各阶段文档推进） | — | 本文 + `docs/HANDOFF.md` §8 |
 
 可执行程序：`sensor_proc`（串口采集）、`gateway_proc`（HTTP 网关，含线程池/背压，`--inline` 直通）、
@@ -309,7 +309,7 @@ python3 tools/sensor_sim.py --device /dev/pts/4 --mode noise  --count 1000   # �
 - 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发两维：pool/inline A/B、16/64/128 扫描、P50/P95/P99、独立客户端）
 - 阶段验收：[`docs/stage0-verify.md`](docs/stage0-verify.md) … [`stage7-verify.md`](docs/stage7-verify.md)（每阶段一份，含命令、断言与实测数字）
 - 验收日志索引：[`docs/logs-index.md`](docs/logs-index.md)（VM 上 23 个 `logs/stage*` 目录 → 阶段/结论/哪批是基线；`logs/` 不入库，重建机器后靠它说清来龙去脉）
-- 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（模板；§0 是启动与判据，跑完填 §1~§5）
+- 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（24 h 实测：2.149 亿请求零错、FD 8→8、RSS +680 KB、帧链路零丢帧；§4 记录一次宿主侧吞吐阶跃）
 - 讲解提纲：[`docs/interview-notes.md`](docs/interview-notes.md)（现场演示/面试的话术与必答问题）
 
 ## 目录

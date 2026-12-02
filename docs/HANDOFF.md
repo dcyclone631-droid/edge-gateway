@@ -25,7 +25,7 @@
 > **当前开发指令（改代码或改文档前先读这五条）**
 >
 > 1. 不改已冻结的协议（`docs/protocol.md`）与共享内存 ABI（`include/ipc/shm_layout.h`）；改了常量先跑 `tools/check_protocol_consts.py`。
-> 2. 先补阶段 3 的 1800 s FD 档，再跑 24 h 长稳；长稳期间不在同一台 VM 上跑别的压测。
+> 2. 阶段 3 的 1800 s FD 档与阶段 8 的 24 h 长稳均已完成（`logs/soak-20261130-193606`、`logs/soak-20261201-110346`）；后续再跑长稳时，仍不在同一台 VM 上并行压测。
 > 3. 性能结论必须能落到 `logs/` 的原始日志 + ≥3 轮数据，单轮不算；引用时必须写明同机/独立客户端。
 > 4. 没实际验收过的任务，不许在 README 或本文件里写「完成」——写「完成（X 待补）」。
 > 5. 改完文档跑 `python3 tools/check_docs_consistency.py`，退出码必须为 0。
@@ -40,7 +40,7 @@
 | 5 | 线程池 + 背压 | 完成 | `tests/test_thread_pool.cpp`(258)、`test_router.cpp`(33)、`docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `tests/test_send_modes.cpp`(16)、`docs/stage6-verify.md`、`docs/benchmark.md` |
 | 7 | 集成测试 + 并发压测（`--inline` 对照） | 完成 | `docs/stage7-verify.md`、`tests/e2e_pipeline.py`、`scripts/verify_stage7*.sh`、`docs/benchmark.md` |
-| 8 | 24 h 长稳 | **未开始（下一步）** | — |
+| 8 | 24 h 长稳 | **完成**（2026-12-02 11:03，失败项 0） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
 | 9 | 文档与简历证据 | 进行中 | README / docs/ |
 
 ### 2.1 时间线（可核对，不靠回忆）
@@ -57,6 +57,7 @@ Git 历史没有回填（见 §9 第 1 条），所以**每阶段的完成凭据
 | 5 | `stage5-20261129-171223` | 失败项 0 |
 | 6 | `stage6-20261129-172445` | 失败项 0（3 轮中位数） |
 | 7 | `stage7-20261129-182837` | 失败项 0（A/B 与扫描各 5 轮；独立客户端 `logs/stage7-client-20261129-182011`） |
+| 8 | `soak-20261201-110346` | 失败项 0（86 406 s / 24 h，2.149 亿请求零错，健康 288/288，FD 8→8，RSS +680 KB） |
 
 > 上表只列**基线**批次。全部 23 个目录（含 3 个先失败后修的批次）见 [`docs/logs-index.md`](logs-index.md)；
 > `logs/` 在 `.gitignore` 里，原始日志不入库，重建 VM 后靠那份索引说清来龙去脉。
@@ -132,7 +133,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 优先级 | 任务 | 完成定义（DoD） | 状态 | 证据落点 |
 |---|---|---|---|---|
 | ~~P0~~ | 阶段 3 的 1800 s FD 档 | 435 万请求零错、FD 8→8、RSS +616 KB、九项判定全 PASS | ✅ **完成**（2026-11-30 20:06，`logs/soak-20261130-193606`） | `docs/stage3-verify.md` |
-| **P0** | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | 未开始（**工具已就绪**：`run_soak.sh` 从 stub 改成可用，`loadgen` 加了蓄水池与窗口输出） | `docs/soak-24h.md`、`logs/soak-*` |
+| ~~**P0**~~ | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | ✅ **完成**（2026-12-02 11:03，86 406 s，2.149 亿请求零错，九项失败项 0；期间一次 −12.7% 吞吐阶跃归因宿主 CPU 频率，不影响稳定性判定） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
 | **P1** | 多 Reactor / `SO_REUSEPORT` | 单进程多 Reactor 跑通，同条件吞吐 ≥ 1.8× 单 Reactor，且 `/api/stats` 聚合正确、SPSC 消费者归属明确 | 决策已出（2 进程 2.16×），未实现 | `docs/stage7-verify.md` §3 |
 | **P2** | TSan 小规模复跑 | 加多 Reactor 前，`setarch -R` 下跑 thread_pool + router 并发用例，无报告 | 可选 | `docs/stage5-verify.md` Sanitizer 节 |
 
