@@ -127,7 +127,8 @@ echo "fd_base=$FD_BASE rss_base_kb=$RSS_BASE" >"$LOG/baseline.txt"
 echo "  空载基线：fd=$FD_BASE rss=${RSS_BASE}KB" | tee -a "$LOG/summary.txt"
 
 echo "== 4. 采样与健康检查 ==" | tee -a "$LOG/summary.txt"
-python3 "$ROOT/tools/soak.py" --pid "$GW_PID" --load none --seconds "$((SECS + 60))" \
+python3 "$ROOT/tools/soak.py" --pid "$GW_PID" --host 127.0.0.1 --port "$PORT" \
+    --load none --seconds "$((SECS + 60))" \
     --interval "$INTERVAL" --csv "$LOG/samples.csv" --quiet >"$LOG/soak.log" 2>&1 &
 SOAK_PID=$!
 
@@ -150,8 +151,9 @@ echo "== 6. 收尾 ==" | tee -a "$LOG/summary.txt"
 kill "$HEALTH_PID" 2>/dev/null
 kill "$SOAK_PID" 2>/dev/null; wait "$SOAK_PID" 2>/dev/null
 SOAK_RC=$?
-# 143 = 被我们 SIGTERM 停掉（它本来要跑 SECS+60 才自然结束），这不是异常；
-# 真正的异常是采样中途网关消失（soak.py 自己会返回 1）或采样条数明显不够。
+# soak.py 现在自己接 SIGTERM：收尾打完汇总（含网关请求数）后返回 0。
+# 老版本被信号直接打断会返回 143，两种都算正常；真正的异常是采样中途网关消失
+# （soak.py 自己返回 1）或采样条数明显不够。
 [ "$SOAK_RC" -eq 143 ] && SOAK_RC=0
 NSAMP=$(($(wc -l <"$LOG/samples.csv" 2>/dev/null || echo 1) - 1))
 NEED=$((SECS / INTERVAL))
@@ -167,6 +169,10 @@ fi
 sleep 5
 FD_END=$(ls "/proc/$GW_PID/fd" 2>/dev/null | wc -l)
 RSS_END=$(awk '/VmRSS/{print $2}' "/proc/$GW_PID/status" 2>/dev/null || echo 0)
+# 帧计数要在 SIGTERM 之前抓（网关一停就没有 /api/stats 了）。
+# 这次 curl 会给 requests 加 1，对账时算得进去。
+FRAMES_OK=$(curl -s -m 5 "http://127.0.0.1:$PORT/api/stats" 2>/dev/null \
+            | grep -oE '"frames_ok":[0-9]+' | cut -d: -f2)
 
 kill -TERM "$GW_PID" 2>/dev/null
 GWRC=1
@@ -213,6 +219,29 @@ RSS_OK=1
 
 [ "$GWRC" -eq 0 ] && ok "网关 SIGTERM 优雅退出（rc=0）" || bad "网关退出码 $GWRC"
 grep -q "final" "$LOG/gateway.log" 2>/dev/null && ok "网关打印 final 统计" || bad "网关无 final 统计"
+
+# 帧链路零丢帧：用 seq 与 frames_ok 的心跳等式自证，不依赖「200 Hz × uptime」假设。
+#   seq         = 网关见到的最后一个帧号（含心跳，心跳每 100 帧 1 个，LEN=0，不进队列）
+#   frames_ok   = 真正入队处理的 DATA 帧数
+#   恒等式      frames_ok == seq - floor(seq/100)
+# 用 200×uptime 算会恒差 1%（心跳），长期贴临界线；改成等式后，差 1 帧就是丢 1 帧。
+if [ "$NO_SHM" != 1 ]; then
+  SEQ=$(grep -oE 'seq=[0-9]+' "$LOG/gateway.log" | tail -1 | cut -d= -f2)
+  if [ -n "${FRAMES_OK:-}" ] && [ -n "${SEQ:-}" ]; then
+    HB=$((SEQ / 100))
+    EXPECT=$((SEQ - HB))
+    DIFF=$((EXPECT - FRAMES_OK))
+    ABS_DIFF=${DIFF#-}
+    if [ "$ABS_DIFF" -le 2 ]; then
+      ok "帧链路零丢帧（seq=$SEQ，心跳 $HB，应有 $EXPECT，实测 $FRAMES_OK，差 ${DIFF}）"
+    else
+      bad "帧链路疑似丢帧（seq=$SEQ，心跳 $HB，应有 $EXPECT，实测 $FRAMES_OK，差 ${DIFF}）"
+    fi
+  else
+    bad "帧链路无法校验（frames_ok='${FRAMES_OK:-}' seq='${SEQ:-}'；网关没起来或没打 final）"
+  fi
+fi
+
 hbad=$(awk '$2 != "200"' "$LOG/health.log" 2>/dev/null | wc -l)
 htot=$(wc -l <"$LOG/health.log" 2>/dev/null || echo 0)
 [ "${hbad:-0}" -eq 0 ] && ok "健康检查全部 200（${htot} 次）" || bad "健康检查异常 ${hbad}/${htot} 次"

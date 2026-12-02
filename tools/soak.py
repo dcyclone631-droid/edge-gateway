@@ -29,7 +29,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -37,8 +39,18 @@ import time
 
 REQ = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
 stop_flag = threading.Event()
+term_flag = threading.Event()
 lock = threading.Lock()
 stats = {"ok": 0, "err": 0}
+
+
+def _on_sigterm(signum, frame) -> None:
+    """收到 SIGTERM 后只置标志，让主循环自己收尾（打印汇总、关 CSV），再正常返回。
+
+    run_soak.sh 在 `--load none` 下是 `kill` 掉本进程而不是等它跑满 SECS+60，
+    若不接这个信号，结尾那段汇总（含网关请求数）永远不会执行，等于死代码。
+    """
+    term_flag.set()
 
 
 def sample(pid: int) -> tuple[int, int]:
@@ -57,6 +69,36 @@ def sample(pid: int) -> tuple[int, int]:
     except OSError:
         pass
     return fd, rss
+
+
+def fetch_stats(host: str, port: int) -> tuple[int, int] | None:
+    """读一次网关 `/api/stats`，返回 (requests, bad_requests)；失败返回 None。
+
+    只在 `--load none` 的开头/结尾各调一次，**不进采样循环**——每 10 s 一次会在
+    24 h 里多打 8 640 个请求，让「网关 requests 与 loadgen done 的对账」多出一个
+    说不清的固定偏移（健康检查那 288 次已经够解释成本了）。
+    """
+    try:
+        s = socket.create_connection((host, port), timeout=3)
+        try:
+            s.sendall(b"GET /api/stats HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            data = b""
+            while len(data) < 65536:
+                part = s.recv(4096)
+                if not part:
+                    break
+                data += part
+        finally:
+            s.close()
+    except OSError:
+        return None
+    body = data.split(b"\r\n\r\n", 1)[-1]
+    try:
+        obj = json.loads(body.decode("utf-8", "replace"))
+        d = obj.get("data", obj)
+        return int(d["requests"]), int(d["bad_requests"])
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def _one_request(host: str, port: int) -> None:
@@ -127,20 +169,26 @@ def main() -> int:
     ap.add_argument("--settle", type=int, default=4, help="停压后静置秒数，再采一次与基线对比")
     ap.add_argument("--rss-max-growth", type=int, default=8192,
                     help="RSS 涨幅阈值（KB）。24 h 尺度建议放宽并在报告里写明取值")
-    ap.add_argument("--csv", default="", help="把每次采样写成 t,fd,rss_kb,ok,err 追加到该文件")
+    ap.add_argument("--csv", default="",
+                    help="把每次采样写成 t,fd,rss_kb,ok,err 追加到该文件；"
+                         "--load none 时 ok/err 恒写 -1（本模式不统计，勿读作 0）")
     ap.add_argument("--quiet", action="store_true", help="不打每次采样，只打首尾（24 h 用）")
     args = ap.parse_args()
 
     do_load = args.load == "threads"
 
-    # 1) 空载基线
+    # 1) 基线快照。注意：`--load none` 时调用方（run_soak.sh）通常已把负载接进来了，
+    #    此刻的 fd 是「16 条连接在位」的值，**不是空载基线**——空载基线由 run_soak.sh
+    #    在起负载之前单独采、写进 baseline.txt。两个口径不要混（同指标两名会让人误判 FD 涨了）。
     time.sleep(1.0)
     fd_base, rss_base = sample(args.pid)
     if fd_base < 0:
         print(f"  PID {args.pid} 不存在，无法采样", file=sys.stderr)
         return 1
-    print(f"  模式={args.load} 空载基线：fd={fd_base} rss={rss_base}KB "
+    base_tag = "空载基线" if do_load else "启动快照（非空载，判据以 baseline.txt 为准）"
+    print(f"  模式={args.load} {base_tag}：fd={fd_base} rss={rss_base}KB "
           f"（间隔 {args.interval}s，时长 {args.seconds}s）", flush=True)
+    req_begin = None if do_load else fetch_stats(args.host, args.port)
 
     csv_fh = open(args.csv, "a", encoding="utf-8") if args.csv else None
     if csv_fh:
@@ -155,20 +203,34 @@ def main() -> int:
     t0 = time.time()
     samples: list[tuple[int, int, int, int, int]] = []
     died_at = -1
-    while time.time() - t0 < args.seconds:
-        time.sleep(min(args.interval, max(0.1, args.seconds - (time.time() - t0))))
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    while time.time() - t0 < args.seconds and not term_flag.is_set():
+        # 分片睡：一次 sleep(interval) 会让 SIGTERM 最多晚 10 s 才响应，
+        # 而 run_soak.sh 的收尾在 `wait "$SOAK_PID"` 上等着，白等 10 s。
+        slice_end = time.time() + min(args.interval, max(0.1, args.seconds - (time.time() - t0)))
+        while time.time() < slice_end and not term_flag.is_set():
+            time.sleep(0.1)
+        if term_flag.is_set():
+            break
         fd, rss = sample(args.pid)
         el = int(time.time() - t0)
         if fd < 0 and died_at < 0:
             died_at = el
-        with lock:
-            ok, err = stats["ok"], stats["err"]
+        if do_load:
+            with lock:
+                ok, err = stats["ok"], stats["err"]
+        else:
+            # -1 = 本模式不统计请求数（不是「零请求」，也不是「全失败」）。
+            # 真实请求数在 run_soak.sh 那边由 loadgen 汇总；这里硬写 0 会让人
+            # 把「没统计」读成「没请求」，本批 8 631 行全 0 就踩过这个坑。
+            ok = err = -1
         samples.append((el, fd, rss, ok, err))
         if csv_fh:
             csv_fh.write(f"{el},{fd},{rss},{ok},{err}\n")
             csv_fh.flush()
         if not args.quiet:
-            print(f"  t={el:5d}s fd={fd:4d} rss={rss:6d}KB ok={ok:8d} err={err}", flush=True)
+            shown = f"ok={ok:8d} err={err}" if do_load else "ok=  n/a err=  n/a"
+            print(f"  t={el:5d}s fd={fd:4d} rss={rss:6d}KB {shown}", flush=True)
 
     stop_flag.set()
     if do_load:
@@ -182,20 +244,41 @@ def main() -> int:
             csv_fh.close()
         return 1
 
-    time.sleep(args.settle)
+    if do_load:
+        # 只有自带负载时才需要静置：`--load none` 下负载是 loadgen 的，
+        # 停压后的静置由 run_soak.sh 自己 sleep 5 并直读 /proc，这里不必重复等。
+        time.sleep(args.settle)
     fd_end, rss_end = sample(args.pid)
-    with lock:
-        ok, err = stats["ok"], stats["err"]
+    if do_load:
+        with lock:
+            ok, err = stats["ok"], stats["err"]
+    else:
+        ok = err = -1
 
     fds = [s[1] for s in samples if s[1] >= 0]
     rsss = [s[2] for s in samples if s[2] >= 0]
     print(f"\n总计：采样 {len(samples)} 次，用时 {int(time.time() - t0)}s"
           + (f"，请求 ok={ok} err={err}" if do_load else "（无负载，只采样）"))
+    if not do_load:
+        # 采样模式不逐点记请求数，但开头/结尾各读一次网关，给出这段时间的真实请求量，
+        # 免得只有 FD/RSS 而无从判断负载是否一直在跑。
+        req_end = fetch_stats(args.host, args.port)
+        if req_begin and req_end:
+            print(f"网关请求数：{req_begin[0]} → {req_end[0]}（本段 +{req_end[0] - req_begin[0]}），"
+                  f"bad_requests {req_begin[1]} → {req_end[1]}")
+        else:
+            print(f"网关请求数：取不到（--port {args.port} 是否与网关监听端口一致？）")
     if fds:
         print(f"压测期 FD：min={min(fds)} max={max(fds)}（并发决定，波动属正常）")
     if rsss:
         print(f"压测期 RSS：min={min(rsss)}KB max={max(rsss)}KB")
-    print(f"静置 {args.settle}s 后：fd={fd_end}（基线 {fd_base}）  rss={rss_end}KB（基线 {rss_base}KB）")
+    if do_load:
+        print(f"静置 {args.settle}s 后：fd={fd_end}（基线 {fd_base}）  rss={rss_end}KB（基线 {rss_base}KB）")
+    else:
+        # 两个数口径不同：fd_end 是连接全关之后的值，fd_base 是负载已接入时的快照，
+        # 并列写「差 16」会被当成 FD 泄漏，所以这里明确标出来。
+        print(f"结束时：fd={fd_end}（启动时为 {fd_base}，含负载连接，非空载基线）  "
+              f"rss={rss_end}KB（启动时 {rss_base}KB）")
 
     if not do_load:
         # 只采样模式：不判泄漏，只保证「进程活着 + 采样完整」；FD/RSS 判定交给 run_soak.sh

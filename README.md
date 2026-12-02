@@ -48,7 +48,7 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 | 5 | 线程池 + 背压 | 完成 | `scripts/verify_stage5.sh` | `docs/stage5-verify.md` |
 | 6 | writev + 系统调用对照 | 完成 | `scripts/verify_stage6.sh` | `docs/stage6-verify.md`、`docs/benchmark.md` |
 | 7 | 集成测试 + 并发压测（`--inline` 对照） | 完成 | `scripts/verify_stage7.sh` + `verify_stage7_client.sh` | `docs/stage7-verify.md`、`docs/benchmark.md` |
-| 8 | 24 h 长稳 | 完成（86 406 s、2.149 亿请求零错、九项判定失败项 0、FD 8→8、RSS +680 KB） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md` |
+| 8 | 24 h 长稳 | 完成（86 406 s、2.149 亿请求零错、十项判定失败项 0、FD 8→8、RSS +680 KB） | `scripts/run_soak.sh` + `tools/soak.py` + `build/loadgen` | `docs/soak-24h.md` |
 | 9 | 文档与简历证据 | 进行中（随各阶段文档推进） | — | 本文 + `docs/HANDOFF.md` §8 |
 
 可执行程序：`sensor_proc`（串口采集）、`gateway_proc`（HTTP 网关，含线程池/背压，`--inline` 直通）、

@@ -133,7 +133,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | 优先级 | 任务 | 完成定义（DoD） | 状态 | 证据落点 |
 |---|---|---|---|---|
 | ~~P0~~ | 阶段 3 的 1800 s FD 档 | 435 万请求零错、FD 8→8、RSS +616 KB、九项判定全 PASS | ✅ **完成**（2026-11-30 20:06，`logs/soak-20261130-193606`） | `docs/stage3-verify.md` |
-| ~~**P0**~~ | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | ✅ **完成**（2026-12-02 11:03，86 406 s，2.149 亿请求零错，九项失败项 0；期间一次 −12.7% 吞吐阶跃归因宿主 CPU 频率，不影响稳定性判定） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
+| ~~**P0**~~ | 24 h 长稳 | 同上（1800 s 那行的判据 + 跑满 86400 s） | ✅ **完成**（2026-12-02 11:03，86 406 s，2.149 亿请求零错，十项判定失败项 0；期间一次 −12.7% 吞吐阶跃归因宿主 CPU 频率，不影响稳定性判定） | `docs/soak-24h.md`、`logs/soak-20261201-110346` |
 | **P1** | 多 Reactor / `SO_REUSEPORT` | 单进程多 Reactor 跑通，同条件吞吐 ≥ 1.8× 单 Reactor，且 `/api/stats` 聚合正确、SPSC 消费者归属明确 | 决策已出（2 进程 2.16×），未实现 | `docs/stage7-verify.md` §3 |
 | **P2** | TSan 小规模复跑 | 加多 Reactor 前，`setarch -R` 下跑 thread_pool + router 并发用例，无报告 | 可选 | `docs/stage5-verify.md` Sanitizer 节 |
 
@@ -147,7 +147,7 @@ git commit -m "feat: edge gateway (serial -> shm -> epoll reactor -> thread pool
 | `loadgen --progress 60`（每窗口一行） | 原来只在结束时打印一行，24 h 中途零可见性 |
 | `soak.py --load none` + `--csv` | 它的自带负载每请求新建连接，24 h 堆 12 万 TIME_WAIT；长跑改成只采样 |
 | `soak.py` RSS 判据改「终点差 + 前1/3→后1/3 趋势」 | 只看终点差会把 glibc arena 正常增长判成泄漏 |
-| `run_soak.sh` 重写 | 原来是 stub（还在引用 wrk 与不存在的编排），现在含 PTY→sensor→shm→网关全链路 + 采样 + 健康检查 + 九项判定 |
+| `run_soak.sh` 重写 | 原来是 stub（还在引用 wrk 与不存在的编排），现在含 PTY→sensor→shm→网关全链路 + 采样 + 健康检查 + 十项判定（2026-12-02 补第 10 项「帧链路零丢帧」） |
 
 多 Reactor 的实现要点（决定动手前先读）：
 
