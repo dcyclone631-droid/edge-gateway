@@ -35,8 +35,9 @@ bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数（本�
 
 ## 当前状态
 
-单测 **9 个 / 564 项断言**；CI 已配置但**尚未生效**——仓库还没 `git init`、没有远端，
-`.github/workflows/ci.yml` 现在只是一份本地文件，564 项断言眼下靠手工 `ctest` 成立，不能算「被 CI 保护」。
+单测 **9 个 / 564 项断言**；仓库已在验收机（VM）上 `git init` 并有连续提交历史（最新 `bdbbe41`），
+但**未配置远端**，CI 因此仍未生效——`.github/workflows/ci.yml` 只是一份本地文件，
+564 项断言眼下靠手工 `ctest` 成立，不能算「被 CI 保护」。
 
 | 阶段 | 内容 | 状态 | 一键验收 | 实测记录 |
 |---|---|---|---|---|
@@ -311,6 +312,7 @@ python3 tools/sensor_sim.py --device /dev/pts/4 --mode noise  --count 1000   # �
 - 验收日志索引：[`docs/logs-index.md`](docs/logs-index.md)（VM 上 23 个 `logs/stage*` 目录 → 阶段/结论/哪批是基线；`logs/` 不入库，重建机器后靠它说清来龙去脉）
 - 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（24 h 实测：2.149 亿请求零错、FD 8→8、RSS +680 KB、帧链路零丢帧；§4 记录一次宿主侧吞吐阶跃）
 - 讲解提纲：[`docs/interview-notes.md`](docs/interview-notes.md)（现场演示/面试的话术与必答问题）
+- **第三方验收指南**：[`docs/acceptance.md`](docs/acceptance.md)（给外部评审或 AI 的证伪清单：10 条静态审计、全量复现步骤、提修改意见的四层框架与四件套）
 
 ## 目录
 
