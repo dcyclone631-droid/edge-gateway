@@ -88,8 +88,8 @@ python3 tools/frame_codec.py --selftest  # Python 侧组帧与 C++ 一致
 python3 tests/e2e_pipeline.py            # 端到端 13 项断言，含坏载荷
 ```
 
-CI 接了 GitHub Actions，push 到 main 会跑「常量比对 → 构建 → ctest」。端到端脚本要 socat 和固定端口，
-没进 CI，仍在本地跑。
+CI 接了 GitHub Actions，push 到 main 会跑「常量比对 → 文档一致性 → 构建 → ctest」。
+前两项是静态检查，不碰网络和端口；端到端脚本要 socat 和固定端口，没进 CI，仍在本地跑。
 
 ## 目录
 

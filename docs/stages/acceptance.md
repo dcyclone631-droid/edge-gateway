@@ -187,7 +187,7 @@ bash scripts/run_soak.sh 120 16 8 18120
 | 项 | 状态 | 该有的诚实表述 |
 |---|---|---|
 | 多 Reactor | 只出决策（2 进程 2.16×），未实现 | 不能说「支持多 Reactor」 |
-| CI | GitHub Actions 已跑通首次构建 + 9/9 单测 | 不能说「CI 覆盖端到端脚本」；端到端仍靠本地/VM 的 `logs/stage*` |
+| CI | GitHub Actions 跑「协议常量比对 → 文档一致性 → 构建 → 9/9 单测」，全部通过 | 不能说「CI 覆盖端到端脚本」；端到端仍靠本地/VM 的 `logs/stage*` |
 | 物理机测试 | 全在同机 VM | 数字不能外推到生产 |
 
 如果这三项被说成「已完成」，整个报告的可信度要下调。
@@ -277,7 +277,7 @@ bash scripts/run_soak.sh 120 16 8 18120
 | `soak.py --load none` 下 CSV 的 `ok/err` 为 `-1` | 已修（S1） | `soak-24h.md` §7 |
 | 帧率判定式曾按 200 Hz 算导致恒差 1% | 已修（S3），改为心跳等式 | `soak-24h.md` §7 |
 | 多 Reactor 只出决策、未实现 | 有意为之，有 2.16× 数据支撑决策 | `benchmark.md` §7 |
-| CI 只覆盖构建 + 单测 | 已知，端到端脚本不进 CI，README 已写明 | `README.md` |
+| CI 只覆盖静态检查 + 构建 + 单测 | 已知，端到端脚本不进 CI，README 已写明 | `README.md` |
 | 所有数字都在同机 VM 上测得 | 已知，`benchmark.md` §1 与 §9 声明了不可外推 | `benchmark.md` |
 | 24 h 吞吐是修复前基线 | 已标注 | `soak-24h.md` §3 |
 

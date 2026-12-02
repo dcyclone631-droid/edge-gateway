@@ -1,6 +1,6 @@
 name: ci
 
-# 只做一件事：构建 + 跑全部单测。
+# 三件事：两项静态检查（协议常量、文档一致性）+ 构建 + 单测。
 # 端到端脚本（scripts/verify_stage*.sh）需要 socat / PTY / 固定端口，放在本地或 VM 跑，
 # 不进 CI，避免 flaky 把徽章染红。
 
@@ -23,6 +23,11 @@ jobs:
       - name: 协议常量比对
         # docs/protocol.md 与 include/common/protocol.h 的数值必须逐字一致
         run: python3 tools/check_protocol_consts.py
+
+      - name: 文档一致性
+        # 纯静态检查：文档间相对路径、表格列数、跨文档数字（单测数、加速比、日志基线）是否对得上。
+        # 不读 logs/ 目录（那是 .gitignore 的），干净 checkout 上可直接跑，无网络无端口依赖。
+        run: python3 tools/check_docs_consistency.py
 
       - name: 配置
         # 想顺便把警告当错误就把 -DEDGE_WERROR=ON 打开
