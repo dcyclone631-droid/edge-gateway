@@ -306,7 +306,7 @@ python3 tools/sensor_sim.py --device /dev/pts/4 --mode noise  --count 1000   # �
 - 协议规范：[`docs/protocol.md`](docs/protocol.md)（帧协议 v1，已冻结）
 - HTTP 接口：[`docs/http-api.md`](docs/http-api.md)（v1.1：阶段 4 冻结 v1，阶段 5 增补 `1009` 与 7 个统计字段）
 - 架构说明：[`docs/architecture.md`](docs/architecture.md)
-- 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发两维：pool/inline A/B、16/64/128 扫描、P50/P95/P99、独立客户端）
+- 压测报告：[`docs/benchmark.md`](docs/benchmark.md)（执行模式 × 并发 × 链路三维：pool/inline A/B、16/64/128 扫描、全链路 vs 纯 HTTP（帧处理占 58% 吞吐）、P50/P95/P99、独立客户端）
 - 阶段验收：[`docs/stage0-verify.md`](docs/stage0-verify.md) … [`stage7-verify.md`](docs/stage7-verify.md)（每阶段一份，含命令、断言与实测数字）
 - 验收日志索引：[`docs/logs-index.md`](docs/logs-index.md)（VM 上 23 个 `logs/stage*` 目录 → 阶段/结论/哪批是基线；`logs/` 不入库，重建机器后靠它说清来龙去脉）
 - 长稳报告：[`docs/soak-24h.md`](docs/soak-24h.md)（24 h 实测：2.149 亿请求零错、FD 8→8、RSS +680 KB、帧链路零丢帧；§4 记录一次宿主侧吞吐阶跃）
