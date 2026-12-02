@@ -20,7 +20,7 @@
 | FD 稳定性 | 前后差 ≤ 2 | 7 → 7 | PASS |
 | SIGTERM 退出码 | 0 且 ≤ 2 s | 0，68 ms | PASS |
 | signalfd 记录信号 | 有日志 | 已记录 `收到信号 15` | PASS |
-| 退出前最终统计 | 有 `[gateway](final)` | `active=0 accepted=2883 closed=2883 requests=2882 fds=4` | PASS |
+| 退出前最终统计 | 有 `[gateway] (final)` | `active=0 accepted=2883 closed=2883 requests=2882 fds=4` | PASS |
 
 ## 关键实现点（面试会追问）
 

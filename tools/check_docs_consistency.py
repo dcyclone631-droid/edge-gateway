@@ -56,13 +56,14 @@ def find_one(pattern, where, label):
 
 
 # 单测总数：README「9 个 / 559 项」必须等于 stage6/stage7 报告里的 559
-m = re.search(r"单测 \*\*(\d+) 个 / (\d+) 项", read("README.md"))
+m = (re.search(r"单测 \*\*(\d+) 个 / (\d+) 项", read("README.md"))
+     or re.search(r"(\d+)\s*个测试[，,]\s*(\d+)\s*项断言", read("README.md")))
 if not m:
-    problems.append("README 里找不到「单测 **N 个 / M 项」")
+    problems.append("README 里找不到单测数量（N 个测试，M 项断言）")
 else:
     n_cases, total = int(m.group(1)), int(m.group(2))
     # 只跟「当前」报告比：stage6 是历史快照，允许写当时的 559（后面会跟括号说明）
-    for doc in ("docs/stage7-verify.md",):
+    for doc in ("docs/stages/stage7-verify.md",):
         mm = re.search(r"=\s*(\d+)\s*项", read(doc))
         if mm and int(mm.group(1)) != total:
             problems.append(f"单测总数不一致：README={total}，{doc}={mm.group(1)}")
@@ -76,20 +77,20 @@ else:
             problems.append(f"README 单测明细表 {len(detail)} 个用例，但声明 {n_cases} 个")
 
 # inline 倍数：README / HANDOFF / benchmark / interview 都写 4.87
-for doc in ("README.md", "docs/HANDOFF.md", "docs/benchmark.md", "docs/interview-notes.md"):
+for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/interview-notes.md"):
     vals = set(re.findall(r"(4\.\d\d)×", read(doc)))
     if len(vals) > 1:
         problems.append(f"{doc} 里 inline 倍数不唯一：{sorted(vals)}")
 
 # 多 Reactor 伸缩比
-for doc in ("README.md", "docs/HANDOFF.md", "docs/benchmark.md", "docs/stage7-verify.md"):
+for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/stage7-verify.md"):
     vals = set(re.findall(r"(2\.1\d)×", read(doc)))
     if len(vals) > 1:
         problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
 
 # 修复后全链路 QPS：benchmark / HANDOFF / soak-24h / acceptance 必须同用原始日志的 5 746.8，
 # 不允许再出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的两轮原始值为 5 696.1 / 5 797.5）
-for doc in ("docs/benchmark.md", "docs/HANDOFF.md", "docs/soak-24h.md", "docs/acceptance.md"):
+for doc in ("docs/benchmark.md", "docs/stages/HANDOFF.md", "docs/soak-24h.md", "docs/stages/acceptance.md"):
     text = read(doc)
     if "5 746.8" not in text:
         problems.append(f"{doc} 里找不到修复后全链路 QPS 5 746.8")
@@ -123,10 +124,10 @@ if not os.path.exists(os.path.join(ROOT, "docs", "logs-index.md")):
 else:
     idx = read("docs/logs-index.md")
     index_base = {}
-    for m in re.finditer(r"^\| (\d) \| \[`stage\d-verify\.md`\]\(stage\d-verify\.md\) \| `(stage\d-\d{8}-\d{6})` \|", idx, re.M):
+    for m in re.finditer(r"^\| (\d) \| \[`stage\d-verify\.md`\]\([^)]*stage\d-verify\.md\) \| `(stage\d-\d{8}-\d{6})` \|", idx, re.M):
         index_base[int(m.group(1))] = m.group(2)
 
-    h = read("docs/HANDOFF.md")
+    h = read("docs/stages/HANDOFF.md")
     a = h.find("### 2.1")
     b = h.find("### 2.2")
     if a < 0 or b < 0:

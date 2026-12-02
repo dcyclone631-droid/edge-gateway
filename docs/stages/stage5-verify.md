@@ -39,10 +39,10 @@
 
 ```text
 [gateway] 线程池停止：threads=2 executed=2524 rejected=0 clean=1 abandoned=0 用时 2 ms
-[gateway](final) active=0 accepted=237 closed=173 requests=2524 bad=0 payload_err=0 \
+[gateway] (final) active=0 accepted=237 closed=173 requests=2524 bad=0 payload_err=0 \
   seq=1033 dropped=0 fds=5 inflight=0 pool_q=0 pool_busy=0 pool_rej=0 paused=0 \
   out_peak=0 backpressure=0/0
-[gateway](final) active=0 accepted=4 closed=4 requests=622 bad=0 ... \
+[gateway] (final) active=0 accepted=4 closed=4 requests=622 bad=0 ... \
   out_peak=65852 backpressure=3/3        # 背压网关
 ```
 

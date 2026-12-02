@@ -18,9 +18,11 @@ std::string errmsg(const char* what) {
   return std::string(what) + ": " + std::strerror(errno);
 }
 
+// 用 CLOCK_MONOTONIC：墙钟被 NTP 校正或手动回拨时，超时不该跟着变长变短。
+// 配合 sem_clockwait 才成立——老的 sem_timedwait 固定按 CLOCK_REALTIME 计时。
 timespec deadline_after_ms(int timeout_ms) {
   timespec ts{};
-  ::clock_gettime(CLOCK_REALTIME, &ts);
+  ::clock_gettime(CLOCK_MONOTONIC, &ts);
   ts.tv_sec += timeout_ms / 1000;
   ts.tv_nsec += static_cast<long>(timeout_ms % 1000) * 1000000L;
   if (ts.tv_nsec >= 1000000000L) {
@@ -166,29 +168,36 @@ bool ShmRing::open(const std::string& base) {
   map_ = p;
   map_len_ = kShmTotalBytes;
   hdr_ = static_cast<ShmHeader*>(p);
-  if (hdr_->magic != kShmMagic || hdr_->version != kShmVersion ||
-      hdr_->capacity != kShmSlots || hdr_->slot_size != kShmSlotBytes) {
-    reset_members();
-    ::munmap(p, kShmTotalBytes);
-    return fail("magic/version/capacity 不匹配，队列不可用");
-  }
   slots_ = reinterpret_cast<Slot*>(static_cast<char*>(p) + sizeof(ShmHeader));
 
-  sem_items_ = ::sem_open(items_name_.c_str(), 0);
-  if (sem_items_ == SEM_FAILED) {
-    sem_items_ = nullptr;
-    reset_members();
-    ::munmap(p, kShmTotalBytes);
-    return fail(errmsg("sem_open items（生产者没起来？）"));
+  // create() 的顺序是「建 shm → 写 header → 建信号量」。消费端如果卡在中间挂上来，
+  // 会看到 magic 还是 0，或者信号量还没建出来。退避重试 200 ms，把启动快慢和真故障分开。
+  auto try_attach = [&]() -> bool {
+    if (hdr_->magic != kShmMagic || hdr_->version != kShmVersion ||
+        hdr_->capacity != kShmSlots || hdr_->slot_size != kShmSlotBytes) {
+      return false;
+    }
+    sem_t* items = ::sem_open(items_name_.c_str(), 0);
+    if (items == SEM_FAILED) return false;
+    sem_t* slots = ::sem_open(slots_name_.c_str(), 0);
+    if (slots == SEM_FAILED) {
+      ::sem_close(items);
+      return false;
+    }
+    sem_items_ = items;
+    sem_slots_ = slots;
+    return true;
+  };
+
+  bool attached = false;
+  for (int attempt = 0; attempt < 20 && !attached; ++attempt) {
+    attached = try_attach();
+    if (!attached) ::usleep(10000);
   }
-  sem_slots_ = ::sem_open(slots_name_.c_str(), 0);
-  if (sem_slots_ == SEM_FAILED) {
-    sem_slots_ = nullptr;
-    ::sem_close(sem_items_);
-    sem_items_ = nullptr;
+  if (!attached) {
     reset_members();
     ::munmap(p, kShmTotalBytes);
-    return fail(errmsg("sem_open slots"));
+    return fail("队列未就绪（等 200 ms 后 magic 仍不匹配或信号量缺失）");
   }
 
   last_error_.clear();
@@ -262,12 +271,14 @@ bool ShmRing::pop(Sample& out, int timeout_ms) {
   } else {
     timespec ts = deadline_after_ms(timeout_ms);
     do {
-      rc = ::sem_timedwait(sem_items_, &ts);
+      rc = ::sem_clockwait(sem_items_, CLOCK_MONOTONIC, &ts);
     } while (rc != 0 && errno == EINTR);
   }
   if (rc != 0) return false;  // 超时
 
-  // acquire：与生产者的 release 配对，确保读到完整槽位
+  // read_idx 只有消费者自己写，这里的 acquire 并不与生产者的 release 配对
+  // （生产者 release 的是 write_idx）。槽位内容的可见性靠 sem_wait/sem_post 那一对
+  // 内核操作保证；保留 acquire 只是把读序钉死，代价可以忽略。
   const uint64_t r = hdr_->read_idx.load(std::memory_order_acquire);
   const Slot* slot = slot_at(r);
   out.len = slot->len > edge::kMaxPayload ? 0 : slot->len;

@@ -365,12 +365,24 @@ class Gateway {
   // 解析 + 投递：一个 TCP 段里可能有多个请求，但每连接同时只允许一个在途
   void pump(ConnCtx& ctx) {
     Connection& c = *ctx.conn;
+    // 之前 pause 只置了个标志，pump 并不看它，全靠 pending_out 再判一次挡住。
+    // 既然有标志就让它生效，逻辑上更直白。
+    if (ctx.paused) return;
 
     for (;;) {
       if (c.closed()) return;
       if (ctx.inflight_id != 0) return;  // 上一个请求还没回，先别再解析（保序）
       if (c.pending_out() >= kOutHighWater) {
         pause(ctx);
+        return;
+      }
+
+      // 暂停只挡住解析，挡不住 Connection 继续 recv 进 in_buf。给个硬上限，
+      // 免得慢客户端用流水线请求把内存顶上去。
+      if (c.in_buf.size() > Connection::kMaxInBuf) {
+        ++stats_.bad_requests;
+        send_response(c, edge::http::Response::error(413, 1005, "in_buf overflow"));
+        c.close_now();
         return;
       }
 
@@ -495,16 +507,16 @@ class Gateway {
   // 输出积压降到低水位以下 → 恢复解析。放在迭代钩子里，不依赖「客户端再来数据」。
   void resume_paused() {
     if (paused_ids_.empty()) return;
-    std::vector<uint64_t> ready;
+    ready_buf_.clear();
     for (uint64_t id : paused_ids_) {
       auto it = conns_.find(id);
       if (it == conns_.end() || it->second.conn->closed()) {
-        ready.push_back(id);
+        ready_buf_.push_back(id);
         continue;
       }
-      if (it->second.conn->pending_out() <= kOutLowWater) ready.push_back(id);
+      if (it->second.conn->pending_out() <= kOutLowWater) ready_buf_.push_back(id);
     }
-    for (uint64_t id : ready) {
+    for (uint64_t id : ready_buf_) {
       paused_ids_.erase(id);
       auto it = conns_.find(id);
       if (it == conns_.end()) continue;
@@ -536,6 +548,9 @@ class Gateway {
     uint64_t expirations = 0;
     while (::read(timer_fd_, &expirations, sizeof(expirations)) == sizeof(expirations)) {
     }
+    // do_accept 撞上 EMFILE 会提前 break，而 ET 不会因为「队列里还有连接」再报一次可读，
+    // 新连接可能一直挂着。每秒兜底重试一次，代价只是一次 accept4 拿到 EAGAIN。
+    do_accept();
     drain_shm();
     for (auto& kv : conns_) {
       Connection& c = *kv.second.conn;
@@ -728,6 +743,7 @@ class Gateway {
 
   std::unordered_map<uint64_t, ConnCtx> conns_;
   std::unordered_set<uint64_t> paused_ids_;
+  std::vector<uint64_t> ready_buf_;   // resume_paused() 复用，省掉每轮迭代的堆分配
   std::vector<uint64_t> pending_close_;
   std::vector<Completion> batch_;
 

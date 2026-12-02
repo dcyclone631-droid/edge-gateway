@@ -75,15 +75,15 @@
 
 | 阶段 | 报告 | 基线目录 |
 |---|---|---|
-| 0 | [`stage0-verify.md`](stage0-verify.md) | `stage0-20261130-163010` |
-| 1 | [`stage1-verify.md`](stage1-verify.md) | `stage1-20261129-184925` |
-| 2 | [`stage2-verify.md`](stage2-verify.md) | `stage2-20261129-174339` |
-| 3 | [`stage3-verify.md`](stage3-verify.md) | `stage3-20261129-165726` |
-| 4 | [`stage4-verify.md`](stage4-verify.md) | `stage4-20261129-185206` |
-| 5 | [`stage5-verify.md`](stage5-verify.md) | `stage5-20261129-171223` |
-| 6 | [`stage6-verify.md`](stage6-verify.md) | `stage6-20261129-172445` |
-| 7 | [`stage7-verify.md`](stage7-verify.md) | `stage7-20261129-182837` |
-| 3（1800 s） | [`stage3-verify.md`](stage3-verify.md) | `soak-20261130-193606` |
+| 0 | [`stage0-verify.md`](stages/stage0-verify.md) | `stage0-20261130-163010` |
+| 1 | [`stage1-verify.md`](stages/stage1-verify.md) | `stage1-20261129-184925` |
+| 2 | [`stage2-verify.md`](stages/stage2-verify.md) | `stage2-20261129-174339` |
+| 3 | [`stage3-verify.md`](stages/stage3-verify.md) | `stage3-20261129-165726` |
+| 4 | [`stage4-verify.md`](stages/stage4-verify.md) | `stage4-20261129-185206` |
+| 5 | [`stage5-verify.md`](stages/stage5-verify.md) | `stage5-20261129-171223` |
+| 6 | [`stage6-verify.md`](stages/stage6-verify.md) | `stage6-20261129-172445` |
+| 7 | [`stage7-verify.md`](stages/stage7-verify.md) | `stage7-20261129-182837` |
+| 3（1800 s） | [`stage3-verify.md`](stages/stage3-verify.md) | `soak-20261130-193606` |
 | 8（24 h） | [`soak-24h.md`](soak-24h.md) | `soak-20261201-110346` |
 
 ## 复核方式
