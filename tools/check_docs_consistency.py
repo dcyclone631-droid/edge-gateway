@@ -88,6 +88,15 @@ for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/st
     if len(vals) > 1:
         problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
 
+# inline 加速比：统一为 4.87×（28 299 / 5 809，纯 HTTP、6 s x 5 轮、同参数）。
+# architecture.md 曾写 5.3×，因为它不在任何数字检查列表里，一直没被发现。
+for doc in ("README.md", "docs/architecture.md", "docs/benchmark.md"):
+    text = read(doc)
+    if re.search(r"5\.3\s*[×倍]", text):
+        problems.append(f"{doc} 里 inline 加速比仍写 5.3×，应以 benchmark 的 4.87× 为准")
+    if "4.87" not in text:
+        problems.append(f"{doc} 里找不到 inline 加速比 4.87×")
+
 # 修复后全链路 QPS：各文档必须至少出现一个有日志支撑的口径——
 # 短窗 5 746.8（100/120 s 两轮）或长窗 6 181.5（1 800 s）。
 # 不允许出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的原始值为 5 696.1 / 5 797.5）

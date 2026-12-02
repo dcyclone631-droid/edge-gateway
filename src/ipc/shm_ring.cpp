@@ -41,6 +41,8 @@ bool bad_base(const std::string& base) {
 ShmRing::~ShmRing() { close(); }
 
 void ShmRing::reset_members() {
+  dev_ = 0;
+  ino_ = 0;
   hdr_ = nullptr;
   slots_ = nullptr;
   map_ = nullptr;
@@ -200,8 +202,21 @@ bool ShmRing::open(const std::string& base) {
     return fail("队列未就绪（等 200 ms 后 magic 仍不匹配或信号量缺失）");
   }
 
+  // 记住此刻的身份，之后用于发现「同名对象被换掉」。用上面 fstat 的结果即可——
+  // 那就是本次打开的这份 shm 的 dev/ino，不必再 stat 一次。
+  dev_ = static_cast<unsigned long long>(st.st_dev);
+  ino_ = static_cast<unsigned long long>(st.st_ino);
+
   last_error_.clear();
   return true;
+}
+
+bool ShmRing::instance_changed() const {
+  if (hdr_ == nullptr || base_.empty() || ino_ == 0) return false;
+  struct stat st {};
+  if (::stat(shm_path(base_).c_str(), &st) != 0) return false;  // 已 unlink：映射仍可用
+  return static_cast<unsigned long long>(st.st_dev) != dev_ ||
+         static_cast<unsigned long long>(st.st_ino) != ino_;
 }
 
 void ShmRing::close() {

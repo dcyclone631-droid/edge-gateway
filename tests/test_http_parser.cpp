@@ -202,5 +202,51 @@ int main() {
     CHECK(head.size() >= 4 && head.substr(head.size() - 4) == "\r\n\r\n");
   }
 
+  // ---------- 14. 头字段的边界与重复项 ----------
+  // RFC 7230 §3.3.2：Content-Length 重复、Transfer-Encoding 重复都必须拒绝——不同实现
+  // 对「取第一个还是最后一个」口径不一，这正是请求走私的成因。
+  {
+    auto expect_bad = [](const char* raw, int want_code) {
+      Parser p;
+      std::string buf = raw;
+      const Parser::Result r = p.feed(buf);
+      CHECK(r == Parser::Result::Error);
+      CHECK_EQ(p.error_code(), want_code);
+    };
+
+    expect_bad("GET / HTTP/1.1\r\nContent-Length:\r\n\r\n", 1002);                    // 空值
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: abc\r\n\r\n", 1002);                 // 非数字
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", 1002);                  // 负号
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: 12x\r\n\r\n", 1002);                 // 尾随字符
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n", 1002);  // 超 uint64
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 10\r\n\r\n", 1002);  // 重复且相同
+    expect_bad("GET / HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 11\r\n\r\n", 1002);  // 重复且冲突
+
+    // TE 重复：identity 在前时，旧实现取第一个就放行，后面的 chunked 被忽略
+    expect_bad("GET / HTTP/1.1\r\nTransfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n\r\n", 1002);
+    expect_bad("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n", 1002);
+
+    // 正向对照：单个 identity 合法，单个 chunked 报「不支持」而不是「头非法」
+    {
+      Parser p;
+      std::string s = "GET / HTTP/1.1\r\nTransfer-Encoding: identity\r\n\r\n";
+      CHECK(p.feed(s) == Parser::Result::Complete);
+    }
+    {
+      Parser p;
+      std::string s = "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+      CHECK(p.feed(s) == Parser::Result::Error);
+      CHECK_EQ(p.error_code(), 1008);
+    }
+    // 正常 CL 与 body 仍然工作
+    {
+      Parser p;
+      std::string s = "GET / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc";
+      CHECK(p.feed(s) == Parser::Result::Complete);
+      CHECK_EQ(p.request().content_length, static_cast<size_t>(3));
+      CHECK_EQ(p.request().body.size(), static_cast<size_t>(3));
+    }
+  }
+
   return test::report("test_http_parser");
 }

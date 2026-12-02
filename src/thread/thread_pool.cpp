@@ -22,6 +22,7 @@ struct ThreadPool::State {
   bool stop = false;
   uint64_t executed = 0;
   uint64_t rejected = 0;
+  uint64_t failed = 0;   // 任务体抛出异常并被兜住的次数
   std::atomic<size_t> live{0};  // 还活着的 worker 数（worker 退出时递减，stop 轮询它）
 };
 
@@ -82,13 +83,25 @@ void ThreadPool::worker_loop(const std::shared_ptr<State>& st) {
       ++st->busy;
     }
 
-    task();
+    // 任务体没有任何约定说它不会抛。异常从线程入口逸出就是 std::terminate()，
+    // 整个网关直接没了——一个请求的 500 变成全进程退出，代价完全不对等。
+    // 这里兜底捕获并计数；真正的业务级处理在任务自己内部（网关会在那里回 500）。
+    bool ok = true;
+    try {
+      task();
+    } catch (...) {
+      ok = false;
+    }
     task = nullptr;  // 及时释放任务里捕获的对象
 
     {
       std::lock_guard<std::mutex> lk(st->mu);
       --st->busy;
-      ++st->executed;
+      if (ok) {
+        ++st->executed;
+      } else {
+        ++st->failed;
+      }
     }
   }
 }
@@ -180,6 +193,13 @@ uint64_t ThreadPool::executed() const {
   if (st == nullptr) return 0;
   std::lock_guard<std::mutex> lk(st->mu);
   return st->executed;
+}
+
+uint64_t ThreadPool::failed() const {
+  const std::shared_ptr<State> st = st_;
+  if (st == nullptr) return 0;
+  std::lock_guard<std::mutex> lk(st->mu);
+  return st->failed;
 }
 
 uint64_t ThreadPool::rejected() const {

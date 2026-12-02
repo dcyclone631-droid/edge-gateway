@@ -8,6 +8,8 @@
 //      **永不阻塞 Reactor，也永不无界堆积**——这是背压的第一道闸。
 //   3. 任务体必须是纯内存工作，自带数据（值捕获）；不得引用调用方栈对象、
 //      不得持有 socket fd、不得触碰 Reactor 独占的状态。
+//      **需要跨线程共享的对象必须按值持有**（如 shared_ptr），不能靠捕获调用方的
+//      this 去访问成员——stop 超时会 detach，那时调用方可能已经析构。
 //   4. stop(timeout_ms) 停止收新任务 → 排空队列 → 限时 join。超时未退出的线程
 //      直接 detach（worker 持有 shared_ptr 状态，析构安全），exited_clean() 报告 false。
 //   5. 析构等价于 stop()，不要在 worker 里析构 pool。
@@ -48,6 +50,7 @@ class ThreadPool {
   size_t busy() const;          // 正在执行任务的线程数
   uint64_t executed() const;    // 已执行完的任务数
   uint64_t rejected() const;    // 因队列满/已停止被拒的任务数
+  uint64_t failed() const;      // 任务体抛出异常的次数（已被兜底，不影响进程）
   size_t abandoned() const;     // stop 超时时仍未执行的任务数
   bool exited_clean() const { return clean_; }
 

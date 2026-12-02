@@ -120,17 +120,20 @@ bool Parser::parse_header_line(const std::string& line) {
   const std::string value = trim(line.substr(colon + 1));
   if (!all_token(key)) return false;
 
+  // RFC 7230 §3.3.2：Content-Length 出现多次即为不合法（即使数值相同）——不同实现
+  // 取第一个 / 取最后一个 / 相加，口径不一就是请求走私的土壤。一律拒绝。
   if (key == "content-length") {
-    if (!value.empty() && value.find_first_not_of("0123456789") == std::string::npos) {
-      const unsigned long long v = std::strtoull(value.c_str(), nullptr, 10);
-      if (req_.has_header("content-length") && req_.content_length != v) {
-        return false;  // 重复且冲突
-      }
-      req_.content_length = static_cast<size_t>(v);
-    } else if (!value.empty()) {
-      return false;
-    }
+    if (value.empty()) return false;                                    // "Content-Length:" 空值
+    if (value.find_first_not_of("0123456789") != std::string::npos) return false;  // 非数字 / 负号 / 尾随字符
+    if (req_.has_header("content-length")) return false;                 // 重复（含相同值）
+    errno = 0;
+    const unsigned long long v = std::strtoull(value.c_str(), nullptr, 10);
+    if (errno == ERANGE) return false;                                   // 超出 uint64，不截断
+    req_.content_length = static_cast<size_t>(v);   // 超过 kMaxBodyBytes 交给下面报 413
   }
+  // 同上：Transfer-Encoding 出现多次一律拒绝。原先靠 header() 取第一个，攻击者把
+  // "identity" 放在前面、真编码放后面就能绕过第 173 行的检查。
+  if (key == "transfer-encoding" && req_.has_header("transfer-encoding")) return false;
   req_.headers.emplace_back(key, value);
   return true;
 }

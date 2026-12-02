@@ -226,5 +226,49 @@ int main() {
     CHECK(!r.last_error().empty());
   }
 
+  // ---------- 8. 生产者重启：消费者能发现同名对象被换掉 ----------
+  // 这是「生产者重启后消费者静默读旧映射」的检测手段：inode 变了就说明换了实例。
+  {
+    const std::string base = "t-instance";
+    ShmRing::cleanup_stale(base);
+
+    ShmRing prod1;
+    CHECK(prod1.create(base));
+    Sample s{};
+    fill_seq(s, 7);
+    CHECK(prod1.push(s));
+
+    ShmRing consumer;
+    CHECK(consumer.open(base));
+    CHECK(!consumer.instance_changed());  // 刚挂上，身份一致
+
+    Sample o{};
+    CHECK(consumer.pop(o, 0));
+    CHECK(payload_matches(o, 7));
+
+    // 生产者退出（destroy 会 unlink），此时对象消失但消费者的映射仍有效。
+    // 契约要求这里判 false：继续读旧映射是既定行为，不该被当成「实例更换」。
+    prod1.destroy();
+    CHECK(!consumer.instance_changed());
+
+    // 生产者重启：重建同名对象，inode 必然改变
+    ShmRing prod2;
+    CHECK(prod2.create(base));
+    CHECK(consumer.instance_changed());
+
+    // 检测到之后消费者的旧映射依然可安全访问（不崩），只是拿不到新数据
+    Sample o2{};
+    CHECK(!consumer.pop(o2, 0));
+    CHECK_EQ(consumer.pending(), static_cast<uint64_t>(0));
+
+    fill_seq(s, 8);
+    CHECK(prod2.push(s));
+    CHECK_EQ(prod2.pending(), static_cast<uint64_t>(1));
+
+    consumer.close();
+    prod2.destroy();
+    ShmRing::cleanup_stale(base);
+  }
+
   return test::report("test_shm_ring");
 }

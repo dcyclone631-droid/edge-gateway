@@ -48,6 +48,13 @@ class ShmRing {
   const std::string& last_error() const { return last_error_; }
   const std::string& base() const { return base_; }
 
+  // 同名对象是否已被替换。生产者重启时会先 unlink 再 O_EXCL 新建，inode 随之改变；
+  // 消费者手里的映射仍然有效、但永远收不到新数据（表现是 /api/latest 静默停更）。
+  // open() 时记下 dev/ino，之后比对即可发现。
+  // stat 失败（对象已被 unlink、尚未重建）返回 false——此时继续读旧映射是既定行为，
+  // 见 docs/protocol.md 的消费者契约。
+  bool instance_changed() const;
+
   // 清掉某个 base 的残留（共享内存 + 两个信号量），返回实际清理个数
   static int cleanup_stale(const std::string& base);
   static std::string shm_path(const std::string& base);  // /dev/shm/<base>
@@ -60,6 +67,8 @@ class ShmRing {
   bool fail(const std::string& msg);
 
   ShmHeader* hdr_ = nullptr;
+  unsigned long long dev_ = 0;  // open() 时记下的设备号与 inode，用于识别实例更换
+  unsigned long long ino_ = 0;
   Slot* slots_ = nullptr;
   void* map_ = nullptr;
   size_t map_len_ = 0;

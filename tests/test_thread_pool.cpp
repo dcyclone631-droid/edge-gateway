@@ -214,5 +214,32 @@ int main() {
     CHECK(!q.try_push(3));
   }
 
+  // ---------- 11. 任务抛异常不会杀掉 worker，也不影响后续任务 ----------
+  // 从线程入口逸出的异常会触发 std::terminate()：一个请求的失败变成整进程退出。
+  {
+    ThreadPool pool;
+    CHECK(pool.start(2, 16));
+
+    std::atomic<int> ran{0};
+    // 先抛一个
+    CHECK(pool.submit([&] {
+      ++ran;
+      throw std::runtime_error("boom");
+    }));
+    // 再跑正常的，确认池子还活着
+    for (int i = 0; i < 4; ++i) {
+      CHECK(pool.submit([&] { ++ran; }));
+    }
+
+    const bool done = wait_until([&] { return ran.load() >= 5; });
+    CHECK(done);
+
+    pool.stop(2000);
+    CHECK(pool.exited_clean());
+    CHECK_EQ(pool.failed(), static_cast<uint64_t>(1));      // 抛异常的记在 failed
+    CHECK_EQ(pool.executed(), static_cast<uint64_t>(4));    // 正常完成的记在 executed
+    CHECK_EQ(pool.busy(), static_cast<size_t>(0));          // 异常路径也要把 busy 减回去
+  }
+
   return test::report("test_thread_pool");
 }

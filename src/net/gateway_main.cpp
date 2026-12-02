@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -74,25 +75,48 @@ void usage(const char* prog) {
                prog);
 }
 
+// 严格解析十进制整数：整串必须被消费（拒绝 "123abc"），并落在 [lo, hi] 内。
+// 不用 atoi 的原因：它失败返回 0，而 0 常常本身是个合法值，错误就被后续
+// 默认值或 clamp 悄悄盖住了（`--idle-ms abc` 会变成 100 然后启动成功）。
+static bool parse_int_arg(const char* name, const char* s, long lo, long hi, int& out) {
+  if (s == nullptr || *s == '\0') {
+    std::fprintf(stderr, "%s 缺少数值\n", name);
+    return false;
+  }
+  const char* end = s + std::strlen(s);
+  long v = 0;
+  const auto r = std::from_chars(s, end, v);
+  if (r.ec != std::errc() || r.ptr != end) {
+    std::fprintf(stderr, "%s 需要十进制整数，收到: %s\n", name, s);
+    return false;
+  }
+  if (v < lo || v > hi) {
+    std::fprintf(stderr, "%s 超出范围 [%ld, %ld]，收到: %ld\n", name, lo, hi, v);
+    return false;
+  }
+  out = static_cast<int>(v);
+  return true;
+}
+
 bool parse_args(int argc, char** argv, Config& cfg) {
   for (int i = 1; i < argc; ++i) {
     const bool has_next = (i + 1 < argc);
     if (std::strcmp(argv[i], "--port") == 0 && has_next) {
-      cfg.port = std::atoi(argv[++i]);
+      if (!parse_int_arg("--port", argv[++i], 1, 65535, cfg.port)) return false;
     } else if (std::strcmp(argv[i], "--backlog") == 0 && has_next) {
-      cfg.backlog = std::atoi(argv[++i]);
+      if (!parse_int_arg("--backlog", argv[++i], 1, 65535, cfg.backlog)) return false;
     } else if (std::strcmp(argv[i], "--idle-ms") == 0 && has_next) {
-      cfg.idle_ms = std::atoi(argv[++i]);
+      if (!parse_int_arg("--idle-ms", argv[++i], 100, 3600000, cfg.idle_ms)) return false;
     } else if (std::strcmp(argv[i], "--stats-ms") == 0 && has_next) {
-      cfg.stats_ms = std::atoi(argv[++i]);
+      if (!parse_int_arg("--stats-ms", argv[++i], 100, 3600000, cfg.stats_ms)) return false;
     } else if (std::strcmp(argv[i], "--threads") == 0 && has_next) {
-      cfg.threads = std::atoi(argv[++i]);
+      if (!parse_int_arg("--threads", argv[++i], 0, 64, cfg.threads)) return false;
     } else if (std::strcmp(argv[i], "--queue") == 0 && has_next) {
-      cfg.queue = std::atoi(argv[++i]);
+      if (!parse_int_arg("--queue", argv[++i], 1, 1 << 20, cfg.queue)) return false;
     } else if (std::strcmp(argv[i], "--shutdown-ms") == 0 && has_next) {
-      cfg.shutdown_ms = std::atoi(argv[++i]);
+      if (!parse_int_arg("--shutdown-ms", argv[++i], 0, 600000, cfg.shutdown_ms)) return false;
     } else if (std::strcmp(argv[i], "--sndbuf") == 0 && has_next) {
-      cfg.sndbuf = std::atoi(argv[++i]);
+      if (!parse_int_arg("--sndbuf", argv[++i], 0, 1 << 30, cfg.sndbuf)) return false;
     } else if (std::strcmp(argv[i], "--send-mode") == 0 && has_next) {
       const char* v = argv[++i];
       if (std::strcmp(v, "writev") == 0) {
@@ -202,7 +226,7 @@ class Gateway {
     if (!cfg_.inline_mode) {
       const size_t threads = cfg_.threads > 0 ? static_cast<size_t>(cfg_.threads)
                                               : edge::thread::ThreadPool::default_threads();
-      cq_ = std::make_unique<edge::thread::CompletionQueue<Completion>>(
+      cq_ = std::make_shared<edge::thread::CompletionQueue<Completion>>(
           static_cast<size_t>(cfg_.queue) + threads);
       if (!cq_->valid()) {
         std::fprintf(stderr, "[gateway] eventfd 创建失败: %s\n", std::strerror(errno));
@@ -437,10 +461,23 @@ class Gateway {
     edge::http::Snapshot snap = make_snapshot();
     ++stats_.requests;
 
-    auto task = [this, cid, rid, req = std::move(req_copy), snap]() mutable {
-      edge::http::Response resp = edge::http::route(req, snap);
-      resp.keep_alive = resp.keep_alive && req.keep_alive;
-      if (!cq_->push(Completion{cid, rid, std::move(resp)})) {
+    // 这里**只捕获完成队列的 shared_ptr，不捕获 this**。stop() 超时会对 worker
+    // 做 detach，之后 Gateway 可能已经析构——闭包里任何 this-> 都是 use-after-free。
+    // 完成队列在 shutdown 第一步就 close()，detach 残留的任务 push 会拿到 false，
+    // 只是把结果丢掉，不会阻塞也不会碰已释放的成员。
+    std::shared_ptr<edge::thread::CompletionQueue<Completion>> cq = cq_;
+    auto task = [cq, cid, rid, req = std::move(req_copy), snap]() mutable {
+      edge::http::Response resp;
+      try {
+        resp = edge::http::route(req, snap);
+        resp.keep_alive = resp.keep_alive && req.keep_alive;
+      } catch (...) {
+        // 路由/序列化里抛了（分配失败等）：回 500 并关连接，别让这条请求
+        // 一直挂在 inflight 上等到空闲超时。线程池那层还有一道兜底计数。
+        resp = edge::http::Response::error(500, 1000, "internal error");
+        resp.keep_alive = false;
+      }
+      if (!cq->push(Completion{cid, rid, std::move(resp)})) {
         // 队列已关闭（正在停机）：结果直接丢弃，worker 不阻塞
       }
     };
@@ -551,6 +588,20 @@ class Gateway {
     // do_accept 撞上 EMFILE 会提前 break，而 ET 不会因为「队列里还有连接」再报一次可读，
     // 新连接可能一直挂着。每秒兜底重试一次，代价只是一次 accept4 拿到 EAGAIN。
     do_accept();
+    // 生产者重启会把同名 shm 换掉（unlink + O_EXCL 重建），旧映射从此收不到新数据。
+    // 不检测的话 /api/latest 会静默停在旧值上，看上去一切正常。这里每秒看一次 inode，
+    // 变了就重挂；重挂失败只记日志，不退出（生产中会等下一次 tick 继续试）。
+    if (shm_ok_ && ring_.instance_changed()) {
+      std::fprintf(stderr, "[gateway] 共享内存实例已更换（生产者重启？），重新挂载 ...\n");
+      ring_.close();
+      shm_ok_ = false;
+    }
+    if (!shm_ok_ && cfg_.use_shm) {
+      if (ring_.open(cfg_.shm)) {
+        shm_ok_ = true;
+        std::fprintf(stderr, "[gateway] 重挂成功：capacity=%u\n", ring_.capacity());
+      }
+    }
     drain_shm();
     for (auto& kv : conns_) {
       Connection& c = *kv.second.conn;
@@ -708,9 +759,10 @@ class Gateway {
       const long long t0 = now_ms();
       pool_.stop(cfg_.shutdown_ms);
       std::fprintf(stderr,
-                   "[gateway] 线程池停止：threads=%zu executed=%llu rejected=%llu clean=%d "
-                   "abandoned=%zu 用时 %lld ms\n",
+                   "[gateway] 线程池停止：threads=%zu executed=%llu failed=%llu rejected=%llu "
+                   "clean=%d abandoned=%zu 用时 %lld ms\n",
                    pool_.thread_count(), static_cast<unsigned long long>(pool_.executed()),
+                   static_cast<unsigned long long>(pool_.failed()),
                    static_cast<unsigned long long>(pool_.rejected()), pool_.exited_clean() ? 1 : 0,
                    pool_.abandoned(), now_ms() - t0);
     }
@@ -748,7 +800,8 @@ class Gateway {
   std::vector<Completion> batch_;
 
   edge::thread::ThreadPool pool_;
-  std::unique_ptr<edge::thread::CompletionQueue<Completion>> cq_;
+  // shared_ptr 而不是 unique_ptr：任务闭包需要按值持有一份，见 dispatch() 的注释。
+  std::shared_ptr<edge::thread::CompletionQueue<Completion>> cq_;
 
   edge::ipc::ShmRing ring_;
   bool shm_ok_ = false;

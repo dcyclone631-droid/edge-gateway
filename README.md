@@ -49,13 +49,19 @@ curl -s localhost:8080/api/latest      # ax/ay/az 是 int16 毫单位 g（1 g = 
 curl -s localhost:8080/api/stats       # 队列、请求、线程池、背压的累计计数
 ```
 
-`/api/stats` 里 `requests = pool_executed + pool_rejected + pool_busy + pool_queue` 恒成立，
-对账时可以直接用它看有没有丢请求。
+`/api/stats` 里 `requests = pool_executed + pool_rejected + pool_busy + pool_queue` 在稳态成立，
+对账时可以直接用它看有没有丢请求。唯一的例外是 `/api/stats` 自己：它的快照是在 `++requests`
+之前拍的，所以这个接口看到的是「上一次请求之后、本次请求之前」的状态，等式会差 1。
+逐字段口径见 `docs/http-api.md`。
 
 ## 性能
 
 一台 4 vCPU / 3.8 GB 的 Ubuntu 22.04 虚拟机，同机压测（客户端和服务端抢同一批核），
-16 连接 × 8 在途，响应约 330 B。数字都来自 `logs/` 里的原始日志。
+16 连接 × 8 在途，响应约 330 B。
+
+`logs/` 不进仓库（在 `.gitignore` 里），原始日志只留在跑验收的机器上；仓库存的是
+`docs/logs-index.md` 的批次索引和本文档的汇总数字。要复现，按 `docs/stages/acceptance.md` §3
+跑 `scripts/run_soak.sh`，新批次会落在 `logs/soak-<时间戳>/`，其中 `load.txt` 就是这些数字的来源。
 
 | 场景 | QPS | P50 | 窗口 | 备注 |
 |---|---:|---:|---|---|
@@ -81,7 +87,7 @@ curl -s localhost:8080/api/stats       # 队列、请求、线程池、背压的
 cd build && ctest --output-on-failure
 ```
 
-9 个可执行测试，564 项断言。覆盖 CRC、帧解析（任意切分、粘包、坏 CRC、超长 LEN、10 万帧随机分块）、
+9 个可执行测试，612 项断言。覆盖 CRC、帧解析（任意切分、粘包、坏 CRC、超长 LEN、10 万帧随机分块）、
 共享内存往返与跨进程、epoll ET 分发、HTTP 增量解析、部分写、路由、线程池、两种发送方式。
 
 几个不算单测的检查：
@@ -110,6 +116,10 @@ docs/stages/      开发过程记录（各阶段验收、交接、面试提纲�
 ```
 
 ## 已知边界
+
+**不提供 TLS，也没有身份认证。** 默认监听 `0.0.0.0`，即对所有网络接口开放。这套服务适合本地实验、
+可信内网或受控设备网络，**不应直接暴露在公网或不可信网络中**。要对外提供访问，请在前面加一层
+带访问控制的反向代理，或用防火墙限制来源；认证、密钥管理、日志脱敏都没有实现，也没有留接口。
 
 所有数字都是同机测的，客户端和服务端抢 CPU，不能当生产容量外推。换物理机加独立压测机必须重测。
 
