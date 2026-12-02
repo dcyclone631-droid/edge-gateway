@@ -88,12 +88,13 @@ for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/st
     if len(vals) > 1:
         problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
 
-# 修复后全链路 QPS：benchmark / HANDOFF / soak-24h / acceptance 必须同用原始日志的 5 746.8，
-# 不允许再出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的两轮原始值为 5 696.1 / 5 797.5）
+# 修复后全链路 QPS：各文档必须至少出现一个有日志支撑的口径——
+# 短窗 5 746.8（100/120 s 两轮）或长窗 6 181.5（1 800 s）。
+# 不允许出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的原始值为 5 696.1 / 5 797.5）
 for doc in ("docs/benchmark.md", "docs/stages/HANDOFF.md", "docs/soak-24h.md", "docs/stages/acceptance.md"):
     text = read(doc)
-    if "5 746.8" not in text:
-        problems.append(f"{doc} 里找不到修复后全链路 QPS 5 746.8")
+    if not re.search(r"5 746\.8|6 181\.5", text):
+        problems.append(f"{doc} 里找不到修复后全链路 QPS（5 746.8 短窗 / 6 181.5 长窗）")
     stale = sorted(set(re.findall(r"5 909(?:\.0)?|6 020\.5", text)))
     if stale:
         problems.append(f"{doc} 里仍有无日志支撑的修复后 QPS：{stale}")
