@@ -44,6 +44,12 @@ git log --oneline --date=iso --pretty='%h %ad %s'
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build
 ctest --test-dir build --output-on-failure          # 期望 9/9
 
+# 可选：sanitizer 下再跑一遍（CI 的 sanitize job 已自动做，本地用来查 UAF / 数据竞争）
+cmake -S . -B build-asan -G Ninja -DEDGE_SANITIZE=ON && cmake --build build-asan
+(cd build-asan && ASAN_OPTIONS=detect_leaks=1 ctest --output-on-failure)
+cmake -S . -B build-tsan -G Ninja -DEDGE_TSAN=ON && cmake --build build-tsan
+(cd build-tsan && setarch $(uname -m) -R ctest --output-on-failure)   # TSan 必须关 ASLR
+
 # 断言数：不要 grep 宏——数据驱动用例里一个宏会执行多次，grep 只能数到 361
 for t in build/test_*; do
   [ -x "$t" ] && "$t" 2>&1 | grep -oE '^[a-z0-9_]+: [0-9]+ checks OK'

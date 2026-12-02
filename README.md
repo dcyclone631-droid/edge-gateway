@@ -90,6 +90,20 @@ cd build && ctest --output-on-failure
 9 个可执行测试，612 项断言。覆盖 CRC、帧解析（任意切分、粘包、坏 CRC、超长 LEN、10 万帧随机分块）、
 共享内存往返与跨进程、epoll ET 分发、HTTP 增量解析、部分写、路由、线程池、两种发送方式。
 
+顺带说一句：`EDGE_SANITIZE=ON` 是 ASan + UBSan + LSan，`EDGE_TSAN=ON` 是 TSan，两者不能同时开。
+CI 里两个都各跑一遍（`.github/workflows/ci.yml` 的 `sanitize` job），本地要复现：
+
+```bash
+cmake -S . -B build-asan -G Ninja -DEDGE_SANITIZE=ON && cmake --build build-asan
+(cd build-asan && ASAN_OPTIONS=detect_leaks=1 ctest --output-on-failure)
+
+cmake -S . -B build-tsan -G Ninja -DEDGE_TSAN=ON && cmake --build build-tsan
+(cd build-tsan && setarch $(uname -m) -R ctest --output-on-failure)
+```
+
+TSan 那条必须带 `setarch -R`：内核 ASLR 熵高时 TSan 会直接 `FATAL: unexpected memory mapping`，
+和代码无关，关掉地址随机化即可。这一条在 Ubuntu 22.04 / 内核 6.8 上必踩。
+
 几个不算单测的检查：
 
 ```bash
@@ -98,8 +112,9 @@ python3 tools/frame_codec.py --selftest  # Python 侧组帧与 C++ 一致
 python3 tests/e2e_pipeline.py            # 端到端 13 项断言，含坏载荷
 ```
 
-CI 接了 GitHub Actions，push 到 main 会跑「常量比对 → 构建 → ctest」。端到端脚本要 socat 和固定端口，
-没进 CI，仍在本地跑。
+CI 接了 GitHub Actions，push 到 main 跑两个 job：`build-and-test`（常量比对 → 文档一致性 → 构建 → ctest）
+和 `sanitize`（同一套单测在 ASan+UBSan、TSan 下各跑一遍，矩阵 2 个）。静态检查不碰网络和端口；
+端到端脚本要 socat 和固定端口，没进 CI，仍在本地跑。
 
 ## 目录
 

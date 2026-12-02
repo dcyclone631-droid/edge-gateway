@@ -1,6 +1,7 @@
 name: ci
 
-# 三件事：两项静态检查（协议常量、文档一致性）+ 构建 + 单测。
+# 主 job：两项静态检查（协议常量、文档一致性）+ 构建 + 单测。
+# sanitize job：同一套单测在 ASan+UBSan 与 TSan 下各跑一遍。
 # 端到端脚本（scripts/verify_stage*.sh）需要 socat / PTY / 固定端口，放在本地或 VM 跑，
 # 不进 CI，避免 flaky 把徽章染红。
 
@@ -39,3 +40,41 @@ jobs:
       - name: 单测
         working-directory: build
         run: ctest --output-on-failure
+
+  sanitize:
+    # 同一套单测在 ASan+UBSan 与 TSan 下各跑一遍。UAF、数据竞争、越界这类问题
+    # 靠读代码看不出来——人工审查只能碰运气，让运行时自己报。
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        san: [address, thread]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build
+
+      - name: 配置（${{ matrix.san }}）
+        run: |
+          if [ "${{ matrix.san }}" = "address" ]; then
+            cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEDGE_SANITIZE=ON
+          else
+            cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEDGE_TSAN=ON
+          fi
+
+      - name: 构建
+        run: cmake --build build-san
+
+      - name: 单测（${{ matrix.san }}）
+        working-directory: build-san
+        run: |
+          if [ "${{ matrix.san }}" = "thread" ]; then
+            # 内核高熵 ASLR 会让 TSan 直接 FATAL（unexpected memory mapping），
+            # 用 setarch -R 关掉地址随机化再跑；personality 会被 ctest 的子进程继承。
+            setarch "$(uname -m)" -R ctest --output-on-failure
+          else
+            ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure
+          fi
