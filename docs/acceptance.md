@@ -65,15 +65,19 @@ grep -rn "TODO\|FIXME\|XXX\|not implemented\|未实现" src/ include/ scripts/ t
 ### 2.4 日志目录与索引是否一一对应
 
 ```bash
-ssh ubuntu-vm 'ls -d ~/work/project-2/logs/stage*/ | wc -l'    # 期望 23
-ssh ubuntu-vm 'ls -d ~/work/project-2/logs/soak-*/  | wc -l'    # 期望 17
-grep -cE 'stage[0-9]-20' docs/logs-index.md                     # 期望 23
-grep -cE 'soak-20'       docs/logs-index.md                     # 期望 17
+# 目录 → 索引的差集，两边都应为空
+comm -3 <(ssh ubuntu-vm 'ls -d ~/work/project-2/logs/soak-*/' | sed 's|.*/logs/||;s|/$||' | sort) \
+        <(grep -oE 'soak-[0-9]{8}-[0-9]{6}' docs/logs-index.md | sort -u)
+
+comm -3 <(ssh ubuntu-vm 'ls -d ~/work/project-2/logs/stage*/' | sed 's|.*/logs/||;s|/$||' | sort) \
+        <(grep -oE 'stage[0-9]-[0-9]{8}-[0-9]{6}' docs/logs-index.md | sort -u)
 ```
 
-- 通过：两边数量各自相等（`stage*` 23 个、`soak-*` 17 个）
+- 通过：两条命令都**无输出**（当前 23 个 `stage*` + 17 个 `soak-*`，与索引一一对应）
+- **不要用「行数相等」判断**：索引里有些行会引用多个批次，行数天然多于目录数
+  （当前 soak 表格 19 处引用对应 17 个目录）。数行数会误判成「索引多于目录」
 - 伪造特征：索引里列了目录但 VM 上不存在；或 VM 上有一堆没进索引的目录
-  （本次验收前正好踩过：7 个调试中途被杀掉的批次没记录，已清理，目录数与索引恢复一致）
+  （本次写指南时就踩到：7 个调试中途被杀的批次没记录，已清理）
 
 ### 2.5 关键数字能否在原始日志里 grep 到
 
