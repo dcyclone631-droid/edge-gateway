@@ -27,3 +27,6 @@ __pycache__/
 *.out
 core
 core.*
+
+# 本地过程记录（各阶段验收/交接/面试提纲，只留本机，不入库）
+docs/stages/

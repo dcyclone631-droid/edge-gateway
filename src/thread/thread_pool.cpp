@@ -146,6 +146,10 @@ void ThreadPool::stop(int timeout_ms) {
   if (!clean) {
     std::lock_guard<std::mutex> lk(st->mu);
     st->abandoned = st->q.size();
+    // 队列必须一起清空：worker 的退出条件是 stop && q.empty()，只置 stop 不清队列，
+    // 被 detach 的线程会继续把剩余任务跑完，而那时调用方的对象可能已经析构（UAF）。
+    st->q.clear();
+    st->cv_task.notify_all();  // 唤醒还堵在 cv 上的 worker，让它们看到空队列后退出
   }
 
   for (auto& w : workers_) {

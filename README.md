@@ -8,7 +8,7 @@
 - 采集侧不能被 HTTP 拖住。队列满了丢新帧并计数，不反压串口——反压会让上游静默丢数据，丢了多少也说不清。
 - HTTP 侧不能假装内存无限。每连接同时只允许一个在途请求，响应天然保序；输出积压到 64 KiB 就暂停解析。
 
-开发和验收的过程记录在 `docs/stages/`，包含每个阶段的命令、断言和原始日志批次。
+开发和验收的过程记录（每个阶段的命令、断言和原始日志批次）只留在本地，不入库；仓库里保存的是架构、协议、接口、压测与长稳的结论。
 
 ## 快速开始
 
@@ -17,7 +17,7 @@ sudo apt install -y build-essential cmake ninja-build socat curl python3
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
-ctest --test-dir build          # 9 个测试，564 项断言
+ctest --test-dir build          # 9 个测试，628 项断言
 
 bash scripts/run_demo.sh        # PTY → sensor_proc → 共享内存 → HTTP，最后 curl 三个接口
 bash scripts/env_check.sh       # 环境自检，退出码 = FAIL 项数
@@ -60,8 +60,8 @@ curl -s localhost:8080/api/stats       # 队列、请求、线程池、背压的
 16 连接 × 8 在途，响应约 330 B。
 
 `logs/` 不进仓库（在 `.gitignore` 里），原始日志只留在跑验收的机器上；仓库存的是
-`docs/logs-index.md` 的批次索引和本文档的汇总数字。要复现，按 `docs/stages/acceptance.md` §3
-跑 `scripts/run_soak.sh`，新批次会落在 `logs/soak-<时间戳>/`，其中 `load.txt` 就是这些数字的来源。
+`docs/logs-index.md` 的批次索引和本文档的汇总数字。要复现，直接跑 `scripts/run_soak.sh`（用法见脚本
+头部注释），新批次会落在 `logs/soak-<时间戳>/`，其中 `load.txt` 就是这些数字的来源。
 
 | 场景 | QPS | P50 | 窗口 | 备注 |
 |---|---:|---:|---|---|
@@ -87,7 +87,7 @@ curl -s localhost:8080/api/stats       # 队列、请求、线程池、背压的
 cd build && ctest --output-on-failure
 ```
 
-9 个可执行测试，612 项断言。覆盖 CRC、帧解析（任意切分、粘包、坏 CRC、超长 LEN、10 万帧随机分块）、
+9 个可执行测试，628 项断言。覆盖 CRC、帧解析（任意切分、粘包、坏 CRC、超长 LEN、10 万帧随机分块）、
 共享内存往返与跨进程、epoll ET 分发、HTTP 增量解析、部分写、路由、线程池、两种发送方式。
 
 顺带说一句：`EDGE_SANITIZE=ON` 是 ASan + UBSan + LSan，`EDGE_TSAN=ON` 是 TSan，两者不能同时开。
@@ -119,7 +119,10 @@ CI 接了 GitHub Actions，push 到 main 跑两个 job：`build-and-test`（常�
 ## 目录
 
 ```
-src/ipc/          帧解析、CRC、共享内存环
+src/serial/       串口读写、帧解析（采集进程，50–500 Hz）
+src/ipc/          POSIX 共享内存环与命名信号量
+src/common/       CRC16
+src/thread/       固定线程池、完成队列（eventfd）
 src/net/          Reactor、连接、网关主程序
 src/http/         请求/响应、路由
 include/          对外头文件，协议常量在 protocol.h
@@ -127,7 +130,6 @@ tests/            单元测试 + e2e_pipeline.py
 tools/            loadgen、sensor_sim、soak、一致性检查
 scripts/          构建、验收、长稳编排
 docs/             架构、协议、接口、压测、长稳报告
-docs/stages/      开发过程记录（各阶段验收、交接、面试提纲）
 ```
 
 ## 已知边界

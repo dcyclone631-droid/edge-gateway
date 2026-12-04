@@ -155,5 +155,34 @@ int main() {
     conn.close_now();
   }
 
+  // ---------- 5. 发完请求就半关闭：同批数据不能丢，响应要能写完 ----------
+  // 短连接客户端（curl 某些场景、健康检查探针）常常 send 完立刻 shutdown(SHUT_WR)；
+  // ET 循环里读到 EOF 就关连接，会把刚读到的请求一起丢掉，客户端只能看到空响应。
+  {
+    int sv[2];
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sv) == 0);
+    EventLoop loop;
+    CHECK(loop.init(8));
+    Connection conn(loop, sv[0], 5);
+
+    std::string seen;
+    const std::string reply = "HTTP/1.1 200 OK\r\n\r\nOK";
+    conn.on_data = [&](Connection& c) {
+      seen = c.in_buf;
+      c.send(reply);
+    };
+
+    CHECK(::send(sv[1], "GET / HTTP/1.1", 14, 0) == 14);
+    ::shutdown(sv[1], SHUT_WR);  // 半关闭：客户端不会再发，但还等着读响应
+
+    conn.on_event(EPOLLIN | EPOLLRDHUP);
+    CHECK_EQ(seen, std::string("GET / HTTP/1.1"));  // 请求没被 EOF 吞掉
+    CHECK_EQ(drain_peer(sv[1]), reply);             // 响应完整
+    CHECK(conn.closed());                           // 写完才关
+
+    conn.close_now();
+    ::close(sv[1]);
+  }
+
   return test::report("test_partial_write");
 }

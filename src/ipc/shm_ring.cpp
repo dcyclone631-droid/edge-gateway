@@ -148,15 +148,25 @@ bool ShmRing::open(const std::string& base) {
   if (fd < 0) return fail(errmsg("shm_open(attach)"));
 
   struct stat st{};
-  if (::fstat(fd, &st) != 0) {
-    const int e = errno;
-    ::close(fd);
-    errno = e;
-    return fail(errmsg("fstat"));
+  // create() 先 shm_open(O_CREAT) 再 ftruncate；消费者可能正好卡在中间，看到 size==0。
+  // 尺寸校验因此也要退避重试，不能一读到 0 就判「版本不同」——那样会绕过下面的 attach 重试。
+  bool sized = false;
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (::fstat(fd, &st) != 0) {
+      const int e = errno;
+      ::close(fd);
+      errno = e;
+      return fail(errmsg("fstat"));
+    }
+    if (static_cast<size_t>(st.st_size) >= kShmTotalBytes) {
+      sized = true;
+      break;
+    }
+    ::usleep(10000);
   }
-  if (static_cast<size_t>(st.st_size) < kShmTotalBytes) {
+  if (!sized) {
     ::close(fd);
-    return fail("共享内存尺寸不符（对端版本不同？）");
+    return fail("共享内存尺寸不符（对端版本不同？或 create 侧还没 ftruncate）");
   }
 
   void* p = ::mmap(nullptr, kShmTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

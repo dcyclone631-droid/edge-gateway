@@ -8,6 +8,8 @@
 //      否则 ET 会因持续可写而忙循环。
 //   3. close_now() 是幂等的：摘 epoll、关 fd、回调 on_closed 交给拥有者延迟销毁。
 //   4. 本类不做 HTTP 解析，只负责 I/O 与生命周期；解析交给上层（on_data 回调）。
+//   5. 对端半关闭（读到 EOF / EPOLLRDHUP）不等于可以立刻丢连接：先把同批读到的数据交给
+//      on_data，等响应写完再关。构造时会进程级忽略 SIGPIPE（writev 没有 MSG_NOSIGNAL）。
 //
 #include <sys/uio.h>
 
@@ -77,6 +79,7 @@ class Connection {
   SendMode send_mode_ = SendMode::Writev;
   std::string out_buf_;
   size_t sent_ = 0;
+  bool peer_eof_ = false;  // 对端已半关闭：还能写，不能再读
   long long last_active_ = 0;
 };
 

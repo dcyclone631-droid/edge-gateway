@@ -24,6 +24,16 @@ def read(p):
         return f.read()
 
 
+def present(p):
+    return os.path.exists(os.path.join(ROOT, p))
+
+
+def existing(paths):
+    """`docs/stages/` 是本地过程记录（不入库）：在仓库/CI 里这些文件本来就不存在，
+    依赖它们的检查要整体跳过，而不是报「找不到文件」。"""
+    return [p for p in paths if present(p)]
+
+
 # ---------- 1. README 引用的路径存在 ----------
 readme = read("README.md")
 refs = set(re.findall(r"`((?:docs|scripts|tests|tools|include|src|\.github)/[A-Za-z0-9_\-./]+)`", readme))
@@ -55,7 +65,10 @@ def find_one(pattern, where, label):
     return m.group(1)
 
 
-# 单测总数：README「9 个 / 559 项」必须等于 stage6/stage7 报告里的 559
+# 单测总数：README 两处口径（快速开始 / 测试）必须一致，且等于当前报告
+pairs = set(re.findall(r"(\d+)\s*个(?:可执行)?测试[，,]\s*(\d+)\s*项断言", read("README.md")))
+if len(pairs) > 1:
+    problems.append(f"README 里单测口径不唯一（个/项）：{sorted(pairs)}")
 m = (re.search(r"单测 \*\*(\d+) 个 / (\d+) 项", read("README.md"))
      or re.search(r"(\d+)\s*个测试[，,]\s*(\d+)\s*项断言", read("README.md")))
 if not m:
@@ -63,7 +76,7 @@ if not m:
 else:
     n_cases, total = int(m.group(1)), int(m.group(2))
     # 只跟「当前」报告比：stage6 是历史快照，允许写当时的 559（后面会跟括号说明）
-    for doc in ("docs/stages/stage7-verify.md",):
+    for doc in existing(["docs/stages/stage7-verify.md"]):
         mm = re.search(r"=\s*(\d+)\s*项", read(doc))
         if mm and int(mm.group(1)) != total:
             problems.append(f"单测总数不一致：README={total}，{doc}={mm.group(1)}")
@@ -77,13 +90,13 @@ else:
             problems.append(f"README 单测明细表 {len(detail)} 个用例，但声明 {n_cases} 个")
 
 # inline 倍数：README / HANDOFF / benchmark / interview 都写 4.87
-for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/interview-notes.md"):
+for doc in existing(["README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/interview-notes.md"]):
     vals = set(re.findall(r"(4\.\d\d)×", read(doc)))
     if len(vals) > 1:
         problems.append(f"{doc} 里 inline 倍数不唯一：{sorted(vals)}")
 
 # 多 Reactor 伸缩比
-for doc in ("README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/stage7-verify.md"):
+for doc in existing(["README.md", "docs/stages/HANDOFF.md", "docs/benchmark.md", "docs/stages/stage7-verify.md"]):
     vals = set(re.findall(r"(2\.1\d)×", read(doc)))
     if len(vals) > 1:
         problems.append(f"{doc} 里多 Reactor 伸缩比不唯一：{sorted(vals)}")
@@ -100,7 +113,7 @@ for doc in ("README.md", "docs/architecture.md", "docs/benchmark.md"):
 # 修复后全链路 QPS：各文档必须至少出现一个有日志支撑的口径——
 # 短窗 5 746.8（100/120 s 两轮）或长窗 6 181.5（1 800 s）。
 # 不允许出现无日志支撑的 5 909 / 6 020.5（logs-index 记录的原始值为 5 696.1 / 5 797.5）
-for doc in ("docs/benchmark.md", "docs/stages/HANDOFF.md", "docs/soak-24h.md", "docs/stages/acceptance.md"):
+for doc in existing(["docs/benchmark.md", "docs/stages/HANDOFF.md", "docs/soak-24h.md", "docs/stages/acceptance.md"]):
     text = read(doc)
     if not re.search(r"5 746\.8|6 181\.5", text):
         problems.append(f"{doc} 里找不到修复后全链路 QPS（5 746.8 短窗 / 6 181.5 长窗）")
@@ -120,7 +133,8 @@ for stale_text in ("阶段 8 / 9（未开始）", "仓库尚未初始化", "至�
         problems.append(f"README 里残留过时状态文案：{stale_text}")
 
 # 阶段报告必须给出结论行：阶段 1~7 用「失败项 N」，阶段 0 用「FAIL N / WARN N」
-for p in sorted(glob.glob(os.path.join(ROOT, "docs", "stage*-verify.md"))):
+# （docs/stages/ 只留本地，仓库/CI 里没有这些文件，跳过）
+for p in sorted(glob.glob(os.path.join(ROOT, "docs", "stages", "stage*-verify.md"))):
     rel = os.path.relpath(p, ROOT)
     body = read(rel)
     if "失败项" not in body and "FAIL" not in body:
@@ -137,42 +151,55 @@ else:
     for m in re.finditer(r"^\| (\d) \| \[`stage\d-verify\.md`\]\([^)]*stage\d-verify\.md\) \| `(stage\d-\d{8}-\d{6})` \|", idx, re.M):
         index_base[int(m.group(1))] = m.group(2)
 
-    h = read("docs/stages/HANDOFF.md")
-    a = h.find("### 2.1")
-    b = h.find("### 2.2")
-    if a < 0 or b < 0:
-        problems.append("HANDOFF 找不到 §2.1 / §2.2 边界，无法校验基线目录")
-    else:
-        sec = h[a:b]
-        handoff_base = {}
-        for m in re.finditer(r"^\| (\d) \| `(stage\d-\d{8}-\d{6})` \|", sec, re.M):
-            handoff_base[int(m.group(1))] = m.group(2)
+    # HANDOFF 是本地过程记录（不入库）：仓库/CI 里没有它时，只校验 logs-index 自身完整性
+    if not present("docs/stages/HANDOFF.md"):
         for st in range(1, 8):
-            i, hb = index_base.get(st), handoff_base.get(st)
-            if not i:
+            if not index_base.get(st):
                 problems.append(f"logs-index.md 缺阶段 {st} 的基线行")
-            elif not hb:
-                problems.append(f"HANDOFF §2.1 缺阶段 {st} 的目录行")
-            elif i != hb:
-                problems.append(f"阶段 {st} 基线不一致：logs-index={i}，HANDOFF §2.1={hb}")
-
-        # 长稳基线（阶段 3 的 1800 s 与阶段 8 的 24 h）
-        soak_index = {}
-        for m in re.finditer(
-            r"^\| (3（1800 s）|8（24 h）) \| \[[^\]]+\]\([^)]+\) \| `(soak-\d{8}-\d{6})` \|", idx, re.M
-        ):
-            soak_index[m.group(1)] = m.group(2)
-        soak_handoff = {}
-        for m in re.finditer(r"^\| (3（1800 s）|8（24 h）) \| `(soak-\d{8}-\d{6})` \|", sec, re.M):
-            soak_handoff[m.group(1)] = m.group(2)
-        for label, st in (("3（1800 s）", 3), ("8（24 h）", 8)):
-            si, sh = soak_index.get(label), soak_handoff.get(label)
-            if not si:
+        for label in ("3（1800 s）", "8（24 h）"):
+            if not re.search(
+                rf"^\| {re.escape(label)} \| \[[^\]]+\]\([^)]+\) \| `soak-\d{{8}}-\d{{6}}` \|",
+                idx,
+                re.M,
+            ):
                 problems.append(f"logs-index.md 缺长稳基线行：{label}")
-            elif not sh:
-                problems.append(f"HANDOFF §2.1 缺阶段 {st} 的长稳基线行")
-            elif si != sh:
-                problems.append(f"{label} 基线不一致：logs-index={si}，HANDOFF §2.1={sh}")
+    else:
+        h = read("docs/stages/HANDOFF.md")
+        a = h.find("### 2.1")
+        b = h.find("### 2.2")
+        if a < 0 or b < 0:
+            problems.append("HANDOFF 找不到 §2.1 / §2.2 边界，无法校验基线目录")
+        else:
+            sec = h[a:b]
+            handoff_base = {}
+            for m in re.finditer(r"^\| (\d) \| `(stage\d-\d{8}-\d{6})` \|", sec, re.M):
+                handoff_base[int(m.group(1))] = m.group(2)
+            for st in range(1, 8):
+                i, hb = index_base.get(st), handoff_base.get(st)
+                if not i:
+                    problems.append(f"logs-index.md 缺阶段 {st} 的基线行")
+                elif not hb:
+                    problems.append(f"HANDOFF §2.1 缺阶段 {st} 的目录行")
+                elif i != hb:
+                    problems.append(f"阶段 {st} 基线不一致：logs-index={i}，HANDOFF §2.1={hb}")
+
+            # 长稳基线（阶段 3 的 1800 s 与阶段 8 的 24 h）
+            soak_index = {}
+            for m in re.finditer(
+                r"^\| (3（1800 s）|8（24 h）) \| \[[^\]]+\]\([^)]+\) \| `(soak-\d{8}-\d{6})` \|", idx, re.M
+            ):
+                soak_index[m.group(1)] = m.group(2)
+            soak_handoff = {}
+            for m in re.finditer(r"^\| (3（1800 s）|8（24 h）) \| `(soak-\d{8}-\d{6})` \|", sec, re.M):
+                soak_handoff[m.group(1)] = m.group(2)
+            for label, st in (("3（1800 s）", 3), ("8（24 h）", 8)):
+                si, sh = soak_index.get(label), soak_handoff.get(label)
+                if not si:
+                    problems.append(f"logs-index.md 缺长稳基线行：{label}")
+                elif not sh:
+                    problems.append(f"HANDOFF §2.1 缺阶段 {st} 的长稳基线行")
+                elif si != sh:
+                    problems.append(f"{label} 基线不一致：logs-index={si}，HANDOFF §2.1={sh}")
 
 # ---------- 输出 ----------
 if problems:
@@ -180,5 +207,10 @@ if problems:
     for x in problems:
         print("  -", x)
 else:
-    print(f"文档一致性：OK（{len(DOCS)} 个文档，{len(refs)} 个路径引用，4 组跨文档数字，修复落地检查，10 个阶段的日志基线）")
+    stage_note = (
+        "10 个阶段的日志基线"
+        if present("docs/stages/HANDOFF.md")
+        else "logs-index 基线（本地过程文档未入库，HANDOFF 对账已跳过）"
+    )
+    print(f"文档一致性：OK（{len(DOCS)} 个文档，{len(refs)} 个路径引用，4 组跨文档数字，修复落地检查，{stage_note}）")
 sys.exit(len(problems))

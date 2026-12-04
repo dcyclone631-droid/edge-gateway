@@ -5,10 +5,24 @@
 
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace edge {
+
+namespace {
+
+// writev() 没有 MSG_NOSIGNAL：对端已关闭时内核会发 SIGPIPE，默认处置是终止进程。
+// 这里在首次建连接时把 SIGPIPE 置为忽略（幂等、进程级），让 EPIPE 只以 errno 的形式
+// 出现在返回值里，交给上层按普通写错误处理。
+void ensure_sigpipe_ignored() {
+  static std::once_flag once;
+  std::call_once(once, [] { ::signal(SIGPIPE, SIG_IGN); });
+}
+
+}  // namespace
 
 long long Connection::now_ms() {
   using namespace std::chrono;
@@ -17,7 +31,9 @@ long long Connection::now_ms() {
 }
 
 Connection::Connection(EventLoop& loop, int fd, uint64_t id)
-    : loop_(loop), fd_(fd), id_(id), last_active_(now_ms()) {}
+    : loop_(loop), fd_(fd), id_(id), last_active_(now_ms()) {
+  ensure_sigpipe_ignored();
+}
 
 Connection::~Connection() {
   if (fd_ >= 0) {
@@ -63,16 +79,21 @@ bool Connection::do_read() {
       if (in_buf.size() > kMaxInBuf) return fail("输入缓冲超限");
       continue;
     }
-    if (n == 0) {  // 对端关闭
-      close_now();
-      return false;
+    if (n == 0) {  // 对端关了写端：本批已读到的数据仍要交给上层，不能丢
+      peer_eof_ = true;
+      break;
     }
     if (errno == EINTR) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) break;  // ET：读干净了
     return fail("recv");
   }
   if (got_any && on_data) on_data(*this);
-  return !closed();
+  if (closed()) return false;
+  if (peer_eof_ && pending_out() == 0) {
+    close_now();  // 半关闭且没有待发响应：这一轮就可以收摊
+    return false;
+  }
+  return true;
 }
 
 bool Connection::do_write() {
@@ -97,6 +118,10 @@ bool Connection::do_write() {
   } else {
     state_ = State::Writing;
   }
+  if (peer_eof_ && pending_out() == 0) {
+    close_now();  // 对端半关闭：响应已经写完，可以关了
+    return false;
+  }
   update_interest();
   return !closed();
 }
@@ -104,6 +129,7 @@ bool Connection::do_write() {
 void Connection::update_interest() {
   if (fd_ < 0) return;
   uint32_t ev = EPOLLIN | EPOLLET | EPOLLRDHUP;
+  if (peer_eof_) ev &= ~static_cast<uint32_t>(EPOLLIN);  // 对端已半关闭，再等 EPOLLIN 只会空转
   if (pending_out() > 0) ev |= EPOLLOUT;
   loop_.mod(fd_, ev);
 }
@@ -138,9 +164,11 @@ bool Connection::send_iovec(const iovec* iov, int cnt) {
     return do_write();
   }
 
-  const ssize_t n = ::writev(fd_, iov, cnt);
+  ssize_t n;
+  do {
+    n = ::writev(fd_, iov, cnt);
+  } while (n < 0 && errno == EINTR);  // 信号打断就循环重试，不递归吃栈
   if (n < 0) {
-    if (errno == EINTR) return send_iovec(iov, cnt);  // 重试一次
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       for (int i = 0; i < cnt; ++i) {
         out_buf_.append(static_cast<const char*>(iov[i].iov_base), iov[i].iov_len);
@@ -186,7 +214,12 @@ void Connection::on_event(uint32_t events) {
   if (closed()) return;
 
   if ((events & EPOLLRDHUP) != 0) {
-    close_now();  // 对端半关闭：本轮数据处理完就收摊
+    peer_eof_ = true;
+    if (pending_out() == 0) {
+      close_now();  // 读端已关且没有待发数据：本轮处理完就收摊
+      return;
+    }
+    update_interest();  // 还有响应没写完，等 EPOLLOUT 排空后再关
     return;
   }
   if ((events & (EPOLLHUP | EPOLLERR)) != 0) {

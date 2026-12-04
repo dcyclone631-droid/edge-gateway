@@ -241,5 +241,32 @@ int main() {
     CHECK_EQ(pool.busy(), static_cast<size_t>(0));          // 异常路径也要把 busy 减回去
   }
 
+  // ---------- 12. stop 超时后，队列里没跑的任务一次都不能再执行 ----------
+  // detach 的 worker 还在跑；只置 stop 不清队列，它会把剩余任务接着跑完，
+  // 而那些任务捕获的对象在 stop() 返回之后可能已经析构。
+  {
+    ThreadPool pool;
+    CHECK(pool.start(1, 8));
+    auto gate = std::make_shared<std::atomic<bool>>(false);
+    auto ran = std::make_shared<std::atomic<int>>(0);
+
+    CHECK(pool.submit([gate] {
+      while (!gate->load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }));
+    CHECK(wait_until([&] { return pool.busy() == 1; }));
+    CHECK(pool.submit([ran] { ++(*ran); }));
+    CHECK(pool.submit([ran] { ++(*ran); }));
+    CHECK_EQ(pool.queue_depth(), static_cast<size_t>(2));
+
+    pool.stop(60);
+    CHECK(!pool.exited_clean());
+    CHECK_EQ(pool.abandoned(), static_cast<size_t>(2));
+    CHECK_EQ(pool.queue_depth(), static_cast<size_t>(0));  // 队列已清空
+
+    gate->store(true);  // 放行被 detach 的线程
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK_EQ(ran->load(), 0);  // 被放弃的任务一次都没跑
+  }
+
   return test::report("test_thread_pool");
 }
